@@ -53,6 +53,27 @@ public class ContractTests
     }
 
     [Fact]
+    public void LegacyTxVHoldsLargeChainIds()
+    {
+        const long chainId = 2147483648;
+        var tx = LegacyTx.Sign(DidV2Config.DefaultDidSmcAddress, 0, 1, 21000, [], chainId,
+            new DefaultDidSigner(string.Concat(Enumerable.Repeat("11", 32))));
+        var v = new System.Numerics.BigInteger(Rlp.DecodeList(Hex.ToBytes(tx.TxHex))[6], isUnsigned: true, isBigEndian: true);
+        Assert.Contains(v, new System.Numerics.BigInteger[] { 0x0100000023, 0x0100000024 });
+    }
+
+    [Fact]
+    public void HexDecodeIsGoStrict()
+    {
+        Assert.Equal(new byte[] { 0xab, 0x01 }, Hex.Decode("0xab01"));
+        Assert.Equal(new byte[] { 0xab, 0x01 }, Hex.Decode("ab01"));
+        Assert.Throws<FormatException>(() => Hex.Decode("0xabc"));
+        Assert.Throws<FormatException>(() => Hex.Decode("0Xab01"));
+        Assert.Throws<FormatException>(() =>
+            Pila.CredentialSdk.DidComm.Credential.DidV2.SubDid.SubDidDocument.SubDidFor(DocumentTests.RootR1, "0x3" + DocumentTests.Row1PublicKeyHex[4..]));
+    }
+
+    [Fact]
     public void DecodeWriterAnchorsKeepsRegistryBatchOrder()
     {
         var registry = DidV2Config.DefaultDidSmcAddress;

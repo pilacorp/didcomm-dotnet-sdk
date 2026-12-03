@@ -39,9 +39,12 @@ public class CanonicalizerTests
     [Fact]
     public void CanonicalizeWithoutProof_MatchesExpectedNQuads()
     {
-        var document = JsonSerializer.Deserialize<Dictionary<string, object>>(CredentialJson)!;
+        var document = JsonSerializer.Deserialize<Dictionary<string, object?>>(CredentialJson)!;
 
-        var canonicalized = Canonicalizer.CanonicalizeWithoutProof(document);
+        // The credentialSubject terms are not in credentials/v2: Go's Canonicalize refuses the document and
+        // Go's CanonicalizeDocument (legacy) drops them. The expected bytes are Go's CanonicalizeDocument output.
+        Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeWithoutProof(document));
+        var canonicalized = Canonicalizer.CanonicalizeWithoutProof(document, legacyStringScalars: true);
         var canonicalString = Encoding.UTF8.GetString(canonicalized);
 
         // CanonicalizeWithoutProof strips the proof; expect only credential body triples.
@@ -133,14 +136,14 @@ public class CanonicalizerTests
     }
 
     [Fact]
-    public void Canonicalize_V2Only_StillEmitsRenderMethodTriple()
+    public void Canonicalize_V2Only_RefusesUndefinedRenderMethodTerms()
     {
+        // renderSuite/template/SuiteRenderMethod are not in credentials/v2: Go's Canonicalize refuses the
+        // document ("Dropping property that did not expand into an absolute IRI") instead of signing without them.
         var document = JsonSerializer.Deserialize<Dictionary<string, object?>>(V2OnlyJson)!;
-        var nquads = Encoding.UTF8.GetString(Canonicalizer.CanonicalizeWithoutProof(document));
+        Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeWithoutProof(document));
 
-        Assert.Contains($"<{RenderIri}>", nquads);
-
-        var digest = JsonCredential.ParseJsonCredential(Encoding.UTF8.GetBytes(V2OnlyJson)).GetSigningInput();
-        Assert.Equal(32, digest.Length);
+        var legacy = Encoding.UTF8.GetString(Canonicalizer.CanonicalizeWithoutProof(document, legacyStringScalars: true));
+        Assert.Contains($"<{RenderIri}>", legacy);
     }
 }

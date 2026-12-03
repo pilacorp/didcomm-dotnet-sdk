@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
+using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Jwt;
 
@@ -79,15 +80,20 @@ public static class JwtVerifier
         var publicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
 
         var signingString = parts[0] + "." + parts[1];
-        var signature = Base64UrlDecode(parts[2]);
-        if (signature.Length == 65)
+        byte[] signature;
+        try
         {
-            signature = signature[..64];
+            signature = Base64UrlDecode(parts[2]);
         }
+        catch (FormatException ex)
+        {
+            throw new InvalidOperationException($"invalid signature: {ex.Message}");
+        }
+        // JWS carries r||s only; Go VerifyECDSA rejects anything but 64 bytes.
         if (signature.Length != 64)
         {
             throw new InvalidOperationException(
-                $"invalid signature length: got {signature.Length}, want 64 or 65");
+                $"invalid signature length: got {signature.Length}, want 64");
         }
 
         // alg was matched to the key kind above; ES256K (secp256k1) and ES256
@@ -287,27 +293,25 @@ public static class JwtVerifier
 
     // --- misc ---------------------------------------------------------------
 
+    // Port of Go jwtutil.NumericClaim for iat: absent or null is "no iat"; a
+    // number is truncated to whole seconds; any other type, or a value <= 0,
+    // fails the whole JWT whether or not revocation applies.
     private static string? JwtIssuedAt(Dictionary<string, JsonElement> body)
     {
-        if (!body.TryGetValue("iat", out var iat))
+        if (!body.TryGetValue("iat", out var iat) || iat.ValueKind == JsonValueKind.Null)
         {
             return null;
         }
-        long sec;
-        if (iat.ValueKind == JsonValueKind.Number && iat.TryGetInt64(out var n))
+        if (iat.ValueKind != JsonValueKind.Number)
         {
-            sec = n;
+            throw new InvalidOperationException($"invalid iat type: {iat.ValueKind}");
         }
-        else if (iat.ValueKind == JsonValueKind.String
-                 && long.TryParse(iat.GetString(), out var parsed))
+        var sec = Math.Truncate(iat.GetDouble());
+        if (sec <= 0 || sec > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
         {
-            sec = parsed;
+            throw new InvalidOperationException($"invalid iat value: {iat.GetRawText()}");
         }
-        else
-        {
-            return null;
-        }
-        return DateTimeOffset.FromUnixTimeSeconds(sec).UtcDateTime
+        return DateTimeOffset.FromUnixTimeSeconds((long)sec).UtcDateTime
             .ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
     }
 
@@ -337,15 +341,4 @@ public static class JwtVerifier
 
     private static string GetString(Dictionary<string, JsonElement> d, string key) =>
         d.TryGetValue(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
-
-    private static byte[] Base64UrlDecode(string input)
-    {
-        var base64 = input.Replace('-', '+').Replace('_', '/');
-        switch (base64.Length % 4)
-        {
-            case 2: base64 += "=="; break;
-            case 3: base64 += "="; break;
-        }
-        return Convert.FromBase64String(base64);
-    }
 }

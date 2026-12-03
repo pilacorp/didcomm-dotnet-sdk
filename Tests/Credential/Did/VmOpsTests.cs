@@ -1,8 +1,11 @@
 using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Math;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.Did;
+using Pila.CredentialSdk.DidComm.Credential.DidV2;
+using Pila.CredentialSdk.DidComm.Tests.Credential.DidV2;
 using Xunit;
 
 namespace Pila.CredentialSdk.DidComm.Tests.Credential.Did;
@@ -37,11 +40,66 @@ public class VmOpsTests
         Assert.Throws<InvalidOperationException>(() =>
             VmOps.AddVerificationMethod(doc, new VerificationMethodEntry { Id = "#key-1", PublicKeyHex = SecpHex(2) }));
         VmOps.RevokeVerificationMethod(doc, "#key-1", "compromised");
-        var ex = Assert.Throws<InvalidOperationException>(() => VmOps.RevokeVerificationMethod(doc, "#key-1", "again"));
+        var ex = Assert.Throws<AlreadyRevokedException>(() => VmOps.RevokeVerificationMethod(doc, "#key-1", "again"));
         Assert.Contains("already revoked", ex.Message);
+        Assert.Throws<AlreadyRevokedException>(() =>
+            VmOps.RotateVerificationMethod(doc, "#key-1", new VerificationMethodEntry { PublicKeyHex = SecpHex(2) }));
         Assert.Throws<InvalidOperationException>(() =>
             VmOps.AddVerificationMethodPurposes(doc, "#key-1", ["authentication"]));
     }
+
+    // Go #184: a soft-revoked key can be raised to keyCompromise once; the first revoked time stays.
+    [Fact]
+    public void SoftRevokeThenKeyCompromise()
+    {
+        var doc = DidDocuments.BuildDidDocument(SecpHex(1), Did);
+        doc.Context.Remove(DidDocuments.CidContext);
+        VmOps.RevokeVerificationMethod(doc, "#key-1", "superseded", new DateTimeOffset(2026, 11, 4, 10, 0, 0, TimeSpan.Zero));
+        doc.Context.Remove(DidDocuments.CidContext);
+        VmOps.RevokeVerificationMethod(doc, "#key-1", "keyCompromise", new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var vm = doc.VerificationMethod[0];
+        Assert.Equal("keyCompromise", vm.RevocationReason);
+        Assert.Equal("2026-11-04T10:00:00Z", vm.Revoked);
+        Assert.Contains(DidDocuments.CidContext, doc.Context);
+
+        var ex = Assert.Throws<AlreadyRevokedException>(() => VmOps.RevokeVerificationMethod(doc, "#key-1", "keyCompromise"));
+        Assert.EndsWith("at 2026-11-04T10:00:00Z (reason: keyCompromise)", ex.Message);
+    }
+
+    // Hashes from Go's RotateVerificationMethod / RevokeVerificationMethod + DIDDocument.Hash on the same document.
+    [Fact]
+    public void RotateAndRevokeHashLikeGo()
+    {
+        var utc = new DateTimeOffset(2026, 11, 4, 10, 0, 0, TimeSpan.Zero);
+        var off = new DateTimeOffset(2026, 11, 4, 17, 0, 0, 500, TimeSpan.FromHours(7));
+        var newVm = () => new VerificationMethodEntry { PublicKeyHex = DocumentTests.Row2PublicKeyHex };
+
+        var doc = Load();
+        VmOps.RotateVerificationMethod(doc, "#key-1", newVm(), "", utc);
+        Assert.Equal("0xe921f2bbd4ddc741a35764cf9b51423a33e3ac7e33943ea2bf6e7dd2958a9025", DidV2Document.HashDidDocument(doc));
+
+        doc = Load();
+        VmOps.RotateVerificationMethod(doc, "#key-1", newVm(), "", off);
+        Assert.Equal("2026-11-04T17:00:00.5+07:00", doc.VerificationMethod[0].Revoked);
+        Assert.Equal("0x14c6b52cf60af405d9e6fd5d91df6590c77f61d1ff4a1a881a274695db416185", DidV2Document.HashDidDocument(doc));
+
+        doc = Load();
+        VmOps.RevokeVerificationMethod(doc, "#key-1", "superseded", utc);
+        Assert.Equal("0x2867f36ae368dcf3950f925f6b12d4c3ca80bcae220f57a034cba6fa08e58550", DidV2Document.HashDidDocument(doc));
+        VmOps.RevokeVerificationMethod(doc, "#key-1", "keyCompromise", off);
+        Assert.Equal("0x1539c896c37a8784b5091e7926c87482c4fe6341b8d2a6e4dc734aa35ba3b3b5", DidV2Document.HashDidDocument(doc));
+    }
+
+    [Fact]
+    public void ZeroRevokedAtMeansNow()
+    {
+        var doc = DidDocuments.BuildDidDocument(SecpHex(1), Did);
+        var before = DateTimeOffset.UtcNow.AddSeconds(-1);
+        VmOps.RevokeVerificationMethod(doc, "#key-1", "superseded", default(DateTimeOffset));
+        Assert.True(Rfc3339.Parse(doc.VerificationMethod[0].Revoked!) >= before);
+    }
+
+    private static DidDocument Load() => DidV2Document.ParseDidDocumentJson(DocumentTests.CreateSubDidJson);
 
     [Fact]
     public void DedupesPurposeRefsAndAddsCidContextForMultikey()

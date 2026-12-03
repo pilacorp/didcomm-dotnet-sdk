@@ -46,7 +46,7 @@ public static class Multibase
     {
         if (input.Length == 0)
         {
-            return Array.Empty<byte>();
+            throw new ArgumentException("zero length string"); // as Go's base58.Decode
         }
         var value = BigInteger.Zero;
         foreach (var c in input)
@@ -58,12 +58,9 @@ public static class Multibase
             }
             value = value * 58 + idx;
         }
-        var decoded = value.ToByteArray(isUnsigned: true, isBigEndian: true);
+        // Each leading '1' is one zero byte; the rest is the big-endian value (none when it is zero).
+        var decoded = value.IsZero ? [] : value.ToByteArray(isUnsigned: true, isBigEndian: true);
         var zeros = input.TakeWhile(ch => ch == '1').Count();
-        if (decoded.Length > 1 && decoded[0] == 0)
-        {
-            decoded = decoded[1..];
-        }
         var withZeros = new byte[zeros + decoded.Length];
         Array.Copy(decoded, 0, withZeros, zeros, decoded.Length);
         return withZeros;

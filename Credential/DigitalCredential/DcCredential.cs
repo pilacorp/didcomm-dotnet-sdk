@@ -1,6 +1,8 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using Pila.CredentialSdk.DidComm.Credential.Common.CredentialStatus;
+using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DigitalCredential;
 
@@ -116,15 +118,19 @@ public sealed class StatusList
     public static StatusList Decode(string lst, int bits)
     {
         if (!ValidBits(bits)) throw new InvalidOperationException($"statuslist: bits {bits}, want 1, 2, 4 or 8");
-        var raw = Base64UrlDecode(lst);
+        byte[] raw;
+        try
+        {
+            raw = Base64UrlDecode(lst);
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidOperationException($"statuslist: lst: {ex.Message}");
+        }
         if (raw.Length >= 2 && (raw[1] & 0x20) != 0) throw new InvalidOperationException("statuslist: lst uses a preset dictionary");
         using var input = new MemoryStream(raw);
         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
-        using var output = new MemoryStream();
-        zlib.CopyTo(output);
-        var b = output.ToArray();
-        if (b.Length > MaxListBytes) throw new InvalidOperationException($"statuslist: lst inflates past {MaxListBytes} bytes");
-        return new StatusList(bits, b);
+        return new StatusList(bits, StatusListClient.ReadBounded(zlib, MaxListBytes, "statuslist: lst"));
     }
 
     public int Entries() => _b.Length * 8 / Bits;
@@ -164,18 +170,4 @@ public sealed class StatusList
     }
 
     private static bool ValidBits(int bits) => bits is 1 or 2 or 4 or 8;
-
-    private static string Base64UrlEncode(byte[] input) =>
-        Convert.ToBase64String(input).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-
-    private static byte[] Base64UrlDecode(string input)
-    {
-        var base64 = input.Replace('-', '+').Replace('/', '/');
-        switch (base64.Length % 4)
-        {
-            case 2: base64 += "=="; break;
-            case 3: base64 += "="; break;
-        }
-        return Convert.FromBase64String(base64);
-    }
 }

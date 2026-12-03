@@ -99,9 +99,10 @@ public class ResolveSigningVmTests
         Assert.Throws<InvalidOperationException>(() =>
             json.AddProof("11".PadRight(64, '1'), CredentialOpts.WithResolver(resolver), CredentialOpts.WithVerificationMethodKey("key-1")));
 
-        var jwt = JwtCredential.NewJwtCredential(contents, CredentialOpts.WithVerificationMethodKey("key-1"));
+        // The JWT resolves its signing VM at construction (Go parity), so the
+        // revoked kid is refused there.
         Assert.Throws<InvalidOperationException>(() =>
-            jwt.AddProof("11".PadRight(64, '1'), CredentialOpts.WithResolver(resolver), CredentialOpts.WithVerificationMethodKey("key-1")));
+            JwtCredential.NewJwtCredential(contents, CredentialOpts.WithResolver(resolver), CredentialOpts.WithVerificationMethodKey("key-1")));
     }
 
     private static DidDocument SampleDoc(bool revokedKey1)

@@ -46,9 +46,17 @@ public static class EcdsaSd
     /// created/verificationMethod/proofPurpose) plus the securing document's
     /// @context, without proofValue. <paramref name="mandatoryPointers"/> are JSON
     /// Pointers the issuer forces to always be disclosed. Signs with the issuer's
-    /// P-256 private key (raw 32-byte scalar hex). Uses fresh randomness.
+    /// P-256 private key (raw 32-byte scalar hex). Uses fresh randomness. Every mandatory pointer must be ""
+    /// or start with "/", and must match document.
     /// </summary>
     public static string CreateBaseProof(JObject document, JObject proofConfig, string[] mandatoryPointers, string issuerPrivHex)
+    {
+        CheckPointers(document, mandatoryPointers);
+        return CreateBaseProofUnchecked(document, proofConfig, mandatoryPointers, issuerPrivHex);
+    }
+
+    /// <summary>CreateBaseProof without the pointer checks, as released versions signed (tests only).</summary>
+    internal static string CreateBaseProofUnchecked(JObject document, JObject proofConfig, string[] mandatoryPointers, string issuerPrivHex)
     {
         var hmacKey = RandomNumberGenerator.GetBytes(32);
         var eph = GenerateP256();
@@ -66,6 +74,7 @@ public static class EcdsaSd
     public static string CreateBaseProofDeterministic(JObject document, JObject proofConfig, string[] mandatoryPointers,
         byte[] hmacKey, string ephemeralPrivHex, string issuerPrivHex)
     {
+        CheckPointers(document, mandatoryPointers);
         var eph = P256FromPrivHex(ephemeralPrivHex);
         var ephPub = PubToMultikeyBytes(eph.Pub);
         return BuildBaseProof(document, proofConfig, mandatoryPointers, hmacKey, ephPub,
@@ -76,10 +85,13 @@ public static class EcdsaSd
     /// <summary>
     /// Produces a revealed document plus a derived (disclosure) proof value,
     /// revealing the mandatory statements plus those addressed by
-    /// <paramref name="selectivePointers"/>. The base credential is not modified.
+    /// <paramref name="selectivePointers"/>. The base credential is not modified. Every selective pointer must
+    /// be "" or start with "/", and must match document; the mandatory pointers stored in the base proof are
+    /// read as they were issued.
     /// </summary>
     public static (JObject RevealDoc, string ProofValue) DeriveProof(JObject document, string baseProofValue, string[] selectivePointers)
     {
+        CheckPointers(document, selectivePointers);
         var dd = CreateDisclosureData(document, baseProofValue, selectivePointers);
         var proofValue = SerializeDisclosureProofValue(dd.BaseSignature, dd.PublicKey, dd.Signatures, dd.LabelMap, dd.MandatoryIndexes);
         return (dd.RevealDoc, proofValue);
@@ -489,7 +501,42 @@ public static class EcdsaSd
         return parsed;
     }
 
-    private static JObject? SelectJsonLd(JObject document, string[] pointers)
+    // Go's %.64q: an error quotes only the start of a pointer, which can come from a base proof.
+    private static string Quote(string pointer) =>
+        Newtonsoft.Json.JsonConvert.ToString(pointer.Length > 64 ? pointer[..64] : pointer);
+
+    /// <summary>
+    /// Refuses a pointer a caller supplies that is not "" and does not start with "/" (RFC 6901 §3), or that
+    /// matches nothing in document (VC-DI-ECDSA §3.4.12). ParsePointer drops the first token, so
+    /// "credentialSubject" would read as "", the whole document. CreateBaseProof and DeriveProof check their
+    /// pointers here. SelectJsonLd does not: it also reads the mandatory pointers stored in an issued base
+    /// proof, which released versions signed without these checks.
+    /// </summary>
+    internal static void CheckPointers(JObject document, string[] pointers)
+    {
+        foreach (var pointer in pointers)
+        {
+            if (pointer != "" && !pointer.StartsWith('/'))
+            {
+                throw new InvalidOperationException($"pointer {Quote(pointer)} must start with /");
+            }
+        }
+        foreach (var pointer in pointers)
+        {
+            JToken? node = document;
+            foreach (var token in ParsePointer(pointer))
+            {
+                if ((node = GetChild(node, token)) == null)
+                {
+                    throw new InvalidOperationException($"pointer {Quote(pointer)}: JSON pointer does not match document");
+                }
+            }
+        }
+    }
+
+    // Like the reference, reads a pointer by dropping its first token, and returns the whole document when it
+    // reaches the root pointer: a stored pointer is read as it was issued. CheckPointers is for a caller's.
+    internal static JObject? SelectJsonLd(JObject document, string[] pointers)
     {
         if (pointers.Length == 0)
         {
@@ -509,7 +556,14 @@ public static class EcdsaSd
             {
                 return (JObject)document.DeepClone();
             }
-            SelectInto(document, paths, sel);
+            try
+            {
+                SelectInto(document, paths, sel);
+            }
+            catch (InvalidOperationException e)
+            {
+                throw new InvalidOperationException($"pointer {Quote(pointer)}: {e.Message}", e);
+            }
         }
         DensifyArrays(sel);
         return sel;
@@ -527,8 +581,9 @@ public static class EcdsaSd
             return;
         }
 
+        // A hole an earlier pointer left is not selected yet: a later pointer below it starts a fresh selection there.
         var childSel = GetChild(sel, path);
-        if (childSel == null)
+        if (childSel == null || childSel.Type == JTokenType.Undefined)
         {
             childSel = childSource is JArray ? new JArray() : InitSelection(new JObject(), childSource);
             SetChild(sel, path, childSel);
@@ -581,9 +636,10 @@ public static class EcdsaSd
                 }
                 break;
             case JArray a when path is int idx:
+                // An undefined value marks a hole: JSON has no undefined, so it is never data, while a null is.
                 while (a.Count <= idx)
                 {
-                    a.Add(JValue.CreateNull());
+                    a.Add(JValue.CreateUndefined());
                 }
                 if (!ReferenceEquals(a[idx], val))
                 {
@@ -606,7 +662,8 @@ public static class EcdsaSd
             case JArray a:
                 for (int i = a.Count - 1; i >= 0; i--)
                 {
-                    if (a[i].Type == JTokenType.Null)
+                    // Removes the selection's holes (VC-DI-ECDSA §3.4.13); copied items, null included, stay.
+                    if (a[i].Type == JTokenType.Undefined)
                     {
                         a.RemoveAt(i);
                     }

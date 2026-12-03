@@ -8,7 +8,7 @@ public static class SubDidSignature
 {
     public const string RootConsentPrefix = "Sub-DID ";
     private const string RootConsentKey = "rootConsent";
-    private static readonly Regex StoredSignaturePattern = new("^0x[0-9a-f]{130}$", RegexOptions.Compiled);
+    private static readonly Regex StoredSignaturePattern = new(@"\A0x[0-9a-f]{130}\z", RegexOptions.Compiled);
 
     public static byte[] NormalizeSignature(byte[] sig)
     {
@@ -75,7 +75,7 @@ public static class SubDidSignature
         catch (Exception e) { throw new InvalidOperationException($"subdid: root consent invalid: {e.Message}"); }
     }
 
-    public static byte[] SignatureDigest(string documentHash) => EthCrypto.HashMessage(Hex.ToBytes(documentHash));
+    public static byte[] SignatureDigest(string documentHash) => EthCrypto.HashMessage(Hex.Decode(documentHash));
 
     public static byte[] SignDocument(DidDocument doc, IDidSigner sub)
     {

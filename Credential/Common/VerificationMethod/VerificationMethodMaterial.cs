@@ -2,6 +2,7 @@ using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Math;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
+using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
@@ -54,16 +55,5 @@ public static class VerificationMethodMaterial
         var domain = new ECDomainParameters(curve!.Curve, curve.G, curve.N, curve.H);
         var point = curve.Curve.CreatePoint(new BigInteger(1, xBytes), new BigInteger(1, yBytes));
         return new ECPublicKeyParameters("EC", point, domain);
-    }
-
-    private static byte[] Base64UrlDecode(string input)
-    {
-        var base64 = input.Replace('-', '+').Replace('_', '/');
-        switch (base64.Length % 4)
-        {
-            case 2: base64 += "=="; break;
-            case 3: base64 += "="; break;
-        }
-        return Convert.FromBase64String(base64);
     }
 }

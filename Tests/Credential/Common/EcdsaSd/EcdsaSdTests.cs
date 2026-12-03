@@ -3,6 +3,7 @@ using System.Text;
 using Newtonsoft.Json.Linq;
 using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Xunit;
+using Sd = Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd.EcdsaSd;
 
 namespace Pila.CredentialSdk.DidComm.Tests.Credential.Common.EcdsaSd;
 
@@ -193,5 +194,102 @@ public class EcdsaSdTests
         Assert.ThrowsAny<Exception>(() =>
             global::Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd.EcdsaSd
                 .VerifyProof(revealDoc, ProofConfig(exp, revealDoc["@context"]), derivedPv, IssuerPub()));
+    }
+
+    // ---- Port of Go #190 (6e9fde1) pointer_test.go.
+
+    private static string? ErrorOf(Action a) => Record.Exception(a)?.Message;
+
+    // #183: a pointer without a leading "/" was read as the root pointer "" (RFC 6901 §3).
+    [Fact]
+    public void CheckPointers_RefusesAPointerWithoutLeadingSlash()
+    {
+        foreach (var pointer in new[] { "credentialSubject", "credentialSubject/sailNumber", "x/validFrom" })
+            Assert.Contains("must start with /", ErrorOf(() => Sd.CheckPointers(Cred(), new[] { "/issuer", pointer })) ?? "", StringComparison.Ordinal);
+    }
+
+    // VC-DI-ECDSA §3.4.12: a pointer that matches nothing is an error, whatever its place next to the root pointer.
+    [Fact]
+    public void CheckPointers_RefusesAPointerThatDoesNotMatch()
+    {
+        var document = new JObject { ["name"] = "Alice" };
+        foreach (var pointers in new[] { new[] { "", "/missing" }, new[] { "/missing", "" } })
+            Assert.Contains("does not match", ErrorOf(() => Sd.CheckPointers(document, pointers)) ?? "", StringComparison.Ordinal);
+        Sd.CheckPointers(document, new[] { "", "/name" });
+    }
+
+    [Fact]
+    public void Proofs_RefuseAPointerWithoutLeadingSlash()
+    {
+        var exp = Expected();
+        Assert.Contains("must start with /",
+            ErrorOf(() => Sd.DeriveProof(Cred(), exp["baseProofValue"]!.Value<string>()!, new[] { "credentialSubject" })) ?? "", StringComparison.Ordinal);
+        Assert.Contains("must start with /",
+            ErrorOf(() => Sd.CreateBaseProof(Cred(), ProofConfig(exp, Cred()["@context"]), new[] { "credentialSubject" }, IssuerPrivHex())) ?? "", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Proofs_RefuseAPointerThatDoesNotMatch()
+    {
+        var exp = Expected();
+        var proofConfig = ProofConfig(exp, Cred()["@context"]);
+        Assert.Contains("does not match",
+            ErrorOf(() => Sd.CreateBaseProof(Cred(), proofConfig, new[] { "", "/missing" }, IssuerPrivHex())) ?? "", StringComparison.Ordinal);
+
+        var basePv = Sd.CreateBaseProof(Cred(), proofConfig, new[] { "" }, IssuerPrivHex());
+        Assert.Contains("does not match",
+            ErrorOf(() => Sd.DeriveProof(Cred(), basePv, new[] { "/missing" })) ?? "", StringComparison.Ordinal);
+    }
+
+    // Stored mandatory pointers are read as they were issued, so older base proofs still verify and derive.
+    [Fact]
+    public void BaseProofsWithUncheckedMandatoryPointers_StillVerifyAndDerive()
+    {
+        var exp = Expected();
+        foreach (var mandatory in new[] { new[] { "credentialSubject" }, new[] { "x/validFrom" }, new[] { "", "/missing" } })
+        {
+            var basePv = Sd.CreateBaseProofUnchecked(Cred(), ProofConfig(exp, Cred()["@context"]), mandatory, IssuerPrivHex());
+            Sd.VerifyProof(Cred(), ProofConfig(exp, Cred()["@context"]), basePv, IssuerPub());
+            var (revealDoc, derivedPv) = Sd.DeriveProof(Cred(), basePv, new[] { "/issuer" });
+            Sd.VerifyProof(revealDoc, ProofConfig(exp, revealDoc["@context"]), derivedPv, IssuerPub());
+        }
+    }
+
+    // Densifying removes the holes the selection leaves in an array. A null the document holds is data and stays.
+    [Fact]
+    public void SelectJsonLd_KeepsNullArrayItems()
+    {
+        var document = JObject.Parse("{\"list\":[\"a\",null,\"b\"]}");
+        foreach (var (pointer, want) in new[] { ("/list", "[\"a\",null,\"b\"]"), ("/list/1", "[null]"), ("/list/2", "[\"b\"]") })
+            Assert.Equal(want, Sd.SelectJsonLd(document, new[] { pointer })!["list"]!.ToString(Newtonsoft.Json.Formatting.None));
+    }
+
+    // A later pointer can fill a hole an earlier one left.
+    [Fact]
+    public void SelectJsonLd_FillsAHoleALaterPointerReaches()
+    {
+        var document = JObject.Parse("{\"a\":[{\"y\":\"Y0\",\"secret\":\"s0\"},{\"x\":\"X1\",\"secret\":\"s1\"}]}");
+        foreach (var pointers in new[] { new[] { "/a/0/y", "/a/1/x" }, new[] { "/a/1/x", "/a/0/y" } })
+            Assert.Equal("[{\"y\":\"Y0\"},{\"x\":\"X1\"}]", Sd.SelectJsonLd(document, pointers)!["a"]!.ToString(Newtonsoft.Json.Formatting.None));
+    }
+
+    // A pointer can come from a base proof, so an error quotes only its start.
+    [Fact]
+    public void PointerErrors_QuoteOnlyTheStartOfAPointer()
+    {
+        var longPart = new string('a', 1 << 20);
+        var document = new JObject { ["a"] = new JObject() };
+        foreach (var check in new Action[]
+        {
+            () => Sd.CheckPointers(document, new[] { longPart }),
+            () => Sd.CheckPointers(document, new[] { "", "/" + longPart }),
+            () => Sd.SelectJsonLd(document, new[] { "/" + longPart }),
+            () => Sd.SelectJsonLd(document, new[] { "/a", "/a/" + longPart }),
+        })
+        {
+            var message = ErrorOf(check);
+            Assert.NotNull(message);
+            Assert.True(message!.Length <= 1024, $"{message.Length} bytes");
+        }
     }
 }

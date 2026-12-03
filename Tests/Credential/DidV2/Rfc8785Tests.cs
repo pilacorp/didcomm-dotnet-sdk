@@ -52,14 +52,17 @@ public class Rfc8785Tests
     public void Rejects(string input) => Assert.Throws<InvalidOperationException>(() => Rfc8785.Transform(input));
 
     [Fact]
-    public void DepthCap()
+    public void DeepNestingLikeGo()
     {
-        var ok = new string('[', 200) + new string(']', 200);
-        Assert.Equal(ok, C(ok));
-        var deep = new string('[', 201) + new string(']', 201);
-        var ex = Assert.Throws<InvalidOperationException>(() => Rfc8785.Transform(deep));
+        // Go has no depth cap: 250 and 5000 levels canonicalize; only what no stack can hold is refused.
+        foreach (var depth in new[] { 250, 5000 })
+        {
+            var ok = new string('[', depth) + new string(']', depth);
+            Assert.Equal(ok, C(ok));
+        }
+        var huge = new string('[', 3_000_000) + new string(']', 3_000_000);
+        var ex = Assert.Throws<InvalidOperationException>(() => Rfc8785.Transform(huge));
         Assert.Contains("nesting exceeds maximum depth", ex.Message);
-        var huge = new string('[', 1_000_000);
-        Assert.Throws<InvalidOperationException>(() => Rfc8785.Transform(huge));
+        Assert.Throws<InvalidOperationException>(() => Rfc8785.Transform(new string('[', 1_000)));
     }
 }

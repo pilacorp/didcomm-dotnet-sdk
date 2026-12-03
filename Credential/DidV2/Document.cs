@@ -1,8 +1,10 @@
+using System.Text;
 using System.Text.Json;
 using Newtonsoft.Json.Linq;
 using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Math;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.Did;
 
@@ -136,16 +138,35 @@ public static class DidV2Document
             ["verificationMethod"] = new JArray(doc.VerificationMethod.Select(VmToken)),
             ["authentication"] = new JArray(doc.Authentication ?? []),
             ["assertionMethod"] = new JArray(doc.AssertionMethod ?? []),
-            ["didDocumentMetadata"] = JObject.FromObject(SortObject(doc.DidDocumentMetadata ?? new Dictionary<string, object>()))
+            ["didDocumentMetadata"] = MetadataToken(doc.DidDocumentMetadata ?? new Dictionary<string, object>())
         };
         return obj.ToString(Newtonsoft.Json.Formatting.None);
+    }
+
+    // A JsonElement (non-string metadata read by ParseDidDocumentJson) is written as its own JSON, so numbers,
+    // booleans and objects keep their type as in Go's map[string]any; JRaw also avoids recursing on deep values.
+    private static JObject MetadataToken(Dictionary<string, object> meta)
+    {
+        var o = new JObject();
+        foreach (var (k, v) in SortObject(meta))
+        {
+            o[k] = v switch
+            {
+                null => JValue.CreateNull(),
+                JsonElement e => new JRaw(e.GetRawText()),
+                Dictionary<string, object> d => MetadataToken(d),
+                _ => JToken.FromObject(v)
+            };
+        }
+        return o;
     }
 
     public static string ToHashJson(DidDocument doc) => ToJson(doc);
 
     public static DidDocument ParseDidDocumentJson(string json)
     {
-        using var doc = JsonDocument.Parse(json);
+        // Go's encoding/json nests up to 10000 levels.
+        using var doc = JsonDocument.Parse(ReplaceLoneSurrogates(json), new JsonDocumentOptions { MaxDepth = 10000 });
         var root = doc.RootElement;
         var result = new DidDocument
         {
@@ -167,7 +188,10 @@ public static class DidV2Document
                     Controller = vm.TryGetProperty("controller", out var ctrl) ? ctrl.GetString() : null,
                     PublicKeyHex = vm.TryGetProperty("publicKeyHex", out var hex) ? hex.GetString() : null,
                     PublicKeyMultibase = vm.TryGetProperty("publicKeyMultibase", out var mb) ? mb.GetString() : null,
-                    Revoked = vm.TryGetProperty("revoked", out var rev) ? rev.GetString() : null,
+                    // Go types revoked as *time.Time: refuse what time.Parse refuses, keep json.Marshal's form.
+                    Revoked = vm.TryGetProperty("revoked", out var rev) && rev.ValueKind != JsonValueKind.Null
+                        ? Rfc3339.Normalize(rev.GetString()!)
+                        : null,
                     RevocationReason = vm.TryGetProperty("revocationReason", out var rr) ? rr.GetString() : null
                 });
             }
@@ -236,8 +260,52 @@ public static class DidV2Document
         if (!root.TryGetProperty("didDocumentMetadata", out var el) || el.ValueKind != JsonValueKind.Object) return map;
         foreach (var p in el.EnumerateObject())
         {
-            map[p.Name] = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString()! : p.Value.GetRawText();
+            map[p.Name] = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString()! : p.Value.Clone();
         }
         return map;
+    }
+
+    // Go's encoding/json decodes an unpaired \uD800-\uDFFF escape as U+FFFD; System.Text.Json throws on it.
+    private static string ReplaceLoneSurrogates(string json)
+    {
+        if (!json.Contains("\\u", StringComparison.Ordinal)) return json;
+        var sb = new StringBuilder(json.Length);
+        var inString = false;
+        for (var i = 0; i < json.Length; i++)
+        {
+            var c = json[i];
+            if (c == '"') inString = !inString;
+            if (!inString || c != '\\' || i + 1 >= json.Length)
+            {
+                sb.Append(c);
+                continue;
+            }
+            if (json[i + 1] != 'u' || !TryHex4(json, i + 2, out var u) || !char.IsSurrogate(u))
+            {
+                sb.Append(c).Append(json[i + 1]); // copies the escaped char, so an escaped quote stays in the string
+                i++;
+                continue;
+            }
+            if (char.IsHighSurrogate(u) && i + 11 < json.Length && json[i + 6] == '\\' && json[i + 7] == 'u'
+                && TryHex4(json, i + 8, out var low) && char.IsLowSurrogate(low))
+            {
+                sb.Append(json, i, 12);
+                i += 11;
+                continue;
+            }
+            sb.Append("\\ufffd");
+            i += 5;
+        }
+        return sb.ToString();
+    }
+
+    private static bool TryHex4(string s, int at, out char c)
+    {
+        c = '\0';
+        if (at + 4 > s.Length
+            || !ushort.TryParse(s.AsSpan(at, 4), System.Globalization.NumberStyles.AllowHexSpecifier, null, out var v))
+            return false;
+        c = (char)v;
+        return true;
     }
 }

@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using Newtonsoft.Json.Linq;
+using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vc;
@@ -299,8 +301,12 @@ internal static class CredentialHelper
             // It is used ONLY to verify legacy hex proofs (SDK <= v1.7.0), whose
             // signatures were made over the string-typed canonical form — the
             // same split Go keeps between processor.Canonicalize (modern) and
-            // processor.CanonicalizeDocument (legacy hex).
-            case bool:
+            // processor.CanonicalizeDocument (legacy hex). Like Go's
+            // convertToJSONLDCompatible these are explicit value objects, so a
+            // term's @type coercion does not apply to them.
+            case bool b:
+                return legacyStringScalars ? LegacyValue(b ? "true" : "false", "boolean") : value;
+
             case sbyte:
             case byte:
             case short:
@@ -312,11 +318,49 @@ internal static class CredentialHelper
             case float:
             case double:
             case decimal:
-                return legacyStringScalars ? value.ToString() : value;
+                // Go reads every JSON number into float64 and writes it with %v.
+                return legacyStringScalars ? LegacyValue(GoFormatFloat(SdJsonLd.ToFloat64(value)), "string") : value;
 
             default:
-                return value?.ToString();
+                // Non-JSON CLR values (List<string>, string[], JToken, DateTime, ...) canonicalize as their JSON.
+                var element = value is JToken token
+                    ? JsonSerializer.Deserialize<JsonElement>(token.ToString(Newtonsoft.Json.Formatting.None))
+                    : JsonSerializer.SerializeToElement(value);
+                return ConvertToJsonLdCompatible(element, legacyStringScalars);
         }
+    }
+
+    private static Dictionary<string, object?> LegacyValue(string lexical, string xsdType) =>
+        new() { ["@value"] = lexical, ["@type"] = "http://www.w3.org/2001/XMLSchema#" + xsdType };
+
+    /// <summary>
+    /// Go fmt %v of a float64 (strconv 'g', shortest digits): exponent form when the decimal exponent is
+    /// below -4 or at least 6, with a sign and two or more exponent digits ("1.7e+09", "1e-05", "0.5").
+    /// </summary>
+    internal static string GoFormatFloat(double v)
+    {
+        var r = v.ToString("R", CultureInfo.InvariantCulture); // shortest round-trip digits
+        var negative = r[0] == '-';
+        if (negative) r = r[1..];
+        var e = r.IndexOf('E');
+        var mantissa = e < 0 ? r : r[..e];
+        var dot = mantissa.IndexOf('.');
+        var digits = mantissa.Replace(".", "");
+        // Position of the decimal point within digits.
+        var dp = (dot < 0 ? mantissa.Length : dot) + (e < 0 ? 0 : int.Parse(r[(e + 1)..], CultureInfo.InvariantCulture));
+        var trimmed = digits.TrimStart('0');
+        dp -= digits.Length - trimmed.Length;
+        digits = trimmed.TrimEnd('0');
+
+        string s;
+        var exp = dp - 1;
+        if (digits.Length == 0) s = "0";
+        else if (exp < -4 || exp >= 6)
+            s = digits[..1] + (digits.Length > 1 ? "." + digits[1..] : "") + (exp < 0 ? "e-" : "e+") + Math.Abs(exp).ToString("00", CultureInfo.InvariantCulture);
+        else if (dp <= 0) s = "0." + new string('0', -dp) + digits;
+        else if (dp >= digits.Length) s = digits + new string('0', dp - digits.Length);
+        else s = digits[..dp] + "." + digits[dp..];
+        return negative ? "-" + s : s;
     }
 
     private static object? FromJsonElement(JsonElement je)

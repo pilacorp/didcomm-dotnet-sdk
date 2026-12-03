@@ -5,6 +5,7 @@ using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Math;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
+using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
@@ -20,7 +21,7 @@ public class VerificationMethodResolver : IDidDocumentResolver
     private readonly bool _allowPrivateHosts;
     private readonly HttpClient _httpClient;
 
-    public VerificationMethodResolver(string baseUrl, bool allowPrivateHosts = true)
+    public VerificationMethodResolver(string baseUrl, bool allowPrivateHosts = false)
     {
         _baseUrl = baseUrl;
         _allowPrivateHosts = allowPrivateHosts;
@@ -283,17 +284,6 @@ public class VerificationMethodResolver : IDidDocumentResolver
         return EcdsaKeyVerifier.VerifyKeyPairFromHex(privateKeyHex, publicKey);
     }
 
-
-    private static byte[] Base64UrlDecode(string input)
-    {
-        var base64 = input.Replace('-', '+').Replace('_', '/');
-        switch (base64.Length % 4)
-        {
-            case 2: base64 += "=="; break;
-            case 3: base64 += "="; break;
-        }
-        return Convert.FromBase64String(base64);
-    }
 }
 
 /// <summary>
@@ -364,8 +354,17 @@ public class DidDocument
     [JsonPropertyName("assertionMethod")]
     public List<string>? AssertionMethod { get; set; }
 
+    /// <summary>The raw controller: a string or an array of strings (Go types it interface{}).</summary>
     [JsonPropertyName("controller")]
-    public string? Controller { get; set; }
+    public JsonElement? ControllerValue { get; set; }
+
+    /// <summary>The controller when it is a single string; null when absent or an array.</summary>
+    [JsonIgnore]
+    public string? Controller
+    {
+        get => ControllerValue is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
+        set => ControllerValue = value == null ? null : JsonSerializer.SerializeToElement(value);
+    }
 
     [JsonPropertyName("didDocumentMetadata")]
     public Dictionary<string, object>? DidDocumentMetadata { get; set; }

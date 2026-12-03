@@ -230,7 +230,7 @@ public static class Presentation
     internal static bool IsJwtPresentation(string valStr)
     {
         valStr = valStr.Trim('"');
-        var regex = new System.Text.RegularExpressions.Regex(@"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$");
+        var regex = new System.Text.RegularExpressions.Regex(@"\A[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\z");
         return regex.IsMatch(valStr);
     }
 }

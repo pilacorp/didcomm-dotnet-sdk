@@ -11,6 +11,21 @@ public static class Hex
         return s.ToLowerInvariant();
     }
 
+    /// <summary>
+    /// Go's <c>hex.DecodeString(strings.TrimPrefix(s, "0x"))</c>: only a lowercase "0x" is stripped and odd
+    /// length is refused. Use it where Go decodes strictly (keys, hashes, signatures).
+    /// </summary>
+    public static byte[] Decode(string hex)
+    {
+        var s = hex.StartsWith("0x", StringComparison.Ordinal) ? hex[2..] : hex;
+        if (s.Length % 2 == 1) throw new FormatException($"odd length hex string: {hex}");
+        return Convert.FromHexString(s);
+    }
+
+    /// <summary>
+    /// go-ethereum's <c>common.FromHex</c>: strips 0x or 0X and left-pads odd length. Meant for addresses and
+    /// big-integer hex (BigInteger.ToString(16) drops leading zeros); decode untrusted hex with <see cref="Decode"/>.
+    /// </summary>
     public static byte[] ToBytes(string hex)
     {
         var s = Normalize(hex);

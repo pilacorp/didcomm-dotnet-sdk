@@ -27,7 +27,7 @@ public static class LegacyTx
         var digest = EthCrypto.Keccak256(unsigned);
         var sig = signer.Sign(digest);
         var recId = sig[64] >= 27 ? sig[64] - 27 : sig[64];
-        var v = (int)(chainId * 2 + 35 + recId);
+        var v = new BigInteger(chainId) * 2 + 35 + recId; // EIP-155; chain ids past 2^30 overflow an int
         var signed = Rlp.EncodeList(
             Rlp.EncodeInteger(nonce),
             Rlp.EncodeInteger(gasPrice),

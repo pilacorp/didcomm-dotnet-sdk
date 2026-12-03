@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.DigitalCredential;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
+using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.CredentialStatus;
 
@@ -159,16 +160,23 @@ public sealed class StatusListClient
         var compressed = Base64UrlDecode(encoded);
         using var input = new MemoryStream(compressed);
         using var gz = new GZipStream(input, CompressionMode.Decompress);
+        return ReadBounded(gz, MaxResponseBytes, "encodedList");
+    }
+
+    /// <summary>
+    /// Inflates <paramref name="decompressor"/> to EOF but stops past
+    /// <paramref name="max"/> bytes, like Go io.LimitReader(zr, max+1).
+    /// </summary>
+    internal static byte[] ReadBounded(Stream decompressor, int max, string what)
+    {
         using var output = new MemoryStream();
         var buffer = new byte[8192];
         int read;
-        long total = 0;
-        while ((read = gz.Read(buffer, 0, buffer.Length)) > 0)
+        while ((read = decompressor.Read(buffer, 0, buffer.Length)) > 0)
         {
-            total += read;
-            if (total > MaxResponseBytes)
+            if (output.Length + read > max)
             {
-                throw new InvalidOperationException($"encodedList inflates past {MaxResponseBytes} bytes");
+                throw new InvalidOperationException($"{what} inflates past {max} bytes");
             }
             output.Write(buffer, 0, read);
         }
@@ -186,8 +194,11 @@ public sealed class StatusListClient
     {
         ResolverGuard.ValidateUrl(url, allowPrivateHosts);
 
+        // HttpClient.Timeout stops at the headers under ResponseHeadersRead; one
+        // deadline covers the body too, like Go http.Client{Timeout: 10s}.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var response = SharedHttpClient
-            .GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
+            .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token)
             .GetAwaiter().GetResult();
         if (!response.IsSuccessStatusCode)
         {
@@ -199,12 +210,13 @@ public sealed class StatusListClient
             throw new InvalidOperationException($"status list response too large: {len} bytes");
         }
 
-        using var stream = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
+        using var stream = response.Content.ReadAsStreamAsync(cts.Token).GetAwaiter().GetResult();
         var buffer = new byte[MaxResponseBytes + 1];
         var totalRead = 0;
         int n;
         while (totalRead < buffer.Length
-               && (n = stream.Read(buffer, totalRead, buffer.Length - totalRead)) > 0)
+               && (n = stream.ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), cts.Token)
+                   .AsTask().GetAwaiter().GetResult()) > 0)
         {
             totalRead += n;
         }
@@ -213,19 +225,5 @@ public sealed class StatusListClient
             throw new InvalidOperationException("status list response exceeds size cap");
         }
         return Encoding.UTF8.GetString(buffer, 0, totalRead);
-    }
-
-    private static string Base64UrlEncode(byte[] input) =>
-        Convert.ToBase64String(input).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-
-    private static byte[] Base64UrlDecode(string input)
-    {
-        var base64 = input.Replace('-', '+').Replace('_', '/');
-        switch (base64.Length % 4)
-        {
-            case 2: base64 += "=="; break;
-            case 3: base64 += "="; break;
-        }
-        return Convert.FromBase64String(base64);
     }
 }

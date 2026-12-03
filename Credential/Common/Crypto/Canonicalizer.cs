@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Newtonsoft.Json.Linq;
+using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 using VDS.RDF;
 using VDS.RDF.JsonLd;
@@ -34,8 +35,15 @@ public static class Canonicalizer
         var standardized = CredentialHelper.StandardizeToJsonLd(documentWithoutProof, legacyStringScalars);
         var jsonString = JsonSerializer.Serialize(standardized);
 
-        // Legacy lenient semantics: SafeMode stays off (undefined terms are dropped, as in Go's CanonicalizeDocument),
-        // but remote-context, term and blank-node-work bounds apply.
+        // Go processor.Canonicalize: SafeMode (an undefined term fails instead of going unsigned), a dropped
+        // @type/@id is refused, json-gold number literals, and an empty dataset is refused.
+        if (!legacyStringScalars)
+        {
+            return SdJsonLd.Canonicalize(SdJsonLd.ParseJson(jsonString));
+        }
+
+        // Legacy (Go CanonicalizeDocument): SafeMode stays off, so undefined terms are dropped, but
+        // remote-context, term and blank-node-work bounds apply.
         return ContextBudget.Guard("failed to normalize document", () =>
         {
             var options = ContextBudget.NewOptions(JToken.Parse(jsonString));

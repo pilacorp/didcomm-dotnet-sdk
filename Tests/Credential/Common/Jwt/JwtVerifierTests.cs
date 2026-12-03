@@ -299,4 +299,56 @@ public class JwtVerifierTests
         var ex = Assert.ThrowsAny<Exception>(() => JwtVerifier.Verify(token, VictimResolver()));
         Assert.Contains("names no signer", ex.Message);
     }
+
+    // --- review fixes: Go parity on signature length, iat, base64url -------
+
+    [Fact]
+    public void SixtyFiveByteSignature_IsRejected()
+    {
+        // Go VerifyECDSA accepts exactly 64 bytes; r||s||v must not verify.
+        var token = BuildVcJwt(VictimPriv, VictimDid + "#key-1", VictimDid);
+        var parts = token.Split('.');
+        var sig65 = Util.Base64UrlDecode(parts[2]).Concat(new byte[] { 0 }).ToArray();
+        var mangled = $"{parts[0]}.{parts[1]}.{Util.Base64UrlEncode(sig65)}";
+        var ex = Assert.ThrowsAny<Exception>(() => JwtVerifier.Verify(mangled, VictimResolver()));
+        Assert.Contains("invalid signature length", ex.Message);
+    }
+
+    private static string VcJwtWithIat(object? iat)
+    {
+        var header = new Dictionary<string, object> { ["typ"] = "vc+jwt", ["alg"] = "ES256K", ["kid"] = VictimDid + "#key-1" };
+        var payload = new Dictionary<string, object>
+        {
+            ["vc"] = new Dictionary<string, object> { ["issuer"] = VictimDid, ["type"] = new[] { "VerifiableCredential" } },
+            ["iss"] = VictimDid,
+            ["iat"] = iat!
+        };
+        return BuildRaw(header, payload, VictimPriv);
+    }
+
+    public static IEnumerable<object[]> BadIats() => new[]
+    {
+        new object[] { "1600000000" },                        // string
+        new object[] { true },                                // bool
+        new object[] { new Dictionary<string, object>() },    // object
+        new object[] { 0L },                                  // <= 0
+        new object[] { -5L },
+        new object[] { 0.5 },                                 // truncates to 0
+    };
+
+    [Theory]
+    [MemberData(nameof(BadIats))]
+    public void BadIat_FailsTheJwt_EvenWithoutRevocation(object iat)
+    {
+        // Go jwtutil.NumericClaim: a non-number or iat <= 0 fails the whole JWT.
+        var ex = Assert.ThrowsAny<Exception>(() => JwtVerifier.Verify(VcJwtWithIat(iat), VictimResolver()));
+        Assert.Contains("invalid iat", ex.Message);
+    }
+
+    [Fact]
+    public void FractionalAndNullIat_AreAccepted()
+    {
+        JwtVerifier.Verify(VcJwtWithIat(1700000000.7), VictimResolver());
+        JwtVerifier.Verify(VcJwtWithIat(null), VictimResolver());
+    }
 }

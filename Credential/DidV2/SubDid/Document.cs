@@ -6,9 +6,9 @@ namespace Pila.CredentialSdk.DidComm.Credential.DidV2.SubDid;
 
 public static class SubDidDocument
 {
-    private static readonly Regex SubIdPattern = new("^[A-Za-z0-9_-]{8,64}$", RegexOptions.Compiled);
-    private static readonly Regex DidPattern = new("^did:[a-z]{1,16}(:[a-z]{1,16}){0,2}:0x[0-9a-f]{40}$", RegexOptions.Compiled);
-    private static readonly Regex CompressedKeyPattern = new("^0x0[23][0-9a-f]{64}$", RegexOptions.Compiled);
+    private static readonly Regex SubIdPattern = new(@"\A[A-Za-z0-9_-]{8,64}\z", RegexOptions.Compiled);
+    private static readonly Regex DidPattern = new(@"\Adid:[a-z]{1,16}(:[a-z]{1,16}){0,2}:0x[0-9a-f]{40}\z", RegexOptions.Compiled);
+    private static readonly Regex CompressedKeyPattern = new(@"\A0x0[23][0-9a-f]{64}\z", RegexOptions.Compiled);
 
     public static string ParseSubId(string s)
     {
@@ -18,7 +18,7 @@ public static class SubDidDocument
 
     public static string SubDidFor(string rootDid, string publicKeyHex)
     {
-        var bytes = Hex.ToBytes(publicKeyHex);
+        var bytes = Hex.Decode(publicKeyHex);
         if (!(bytes.Length == 33 && (bytes[0] == 0x02 || bytes[0] == 0x03)))
         {
             throw new InvalidOperationException("subdid: public key must be a point on secp256k1");
@@ -64,7 +64,7 @@ public static class SubDidDocument
     public static string DocHash(DidDocument doc)
     {
         var h = DidV2Document.HashDidDocument(doc);
-        if (!Regex.IsMatch(h, "^0x[0-9a-f]{64}$")) throw new InvalidOperationException($"subdid: document hash \"{h}\" is not 32 bytes");
+        if (!Regex.IsMatch(h, @"\A0x[0-9a-f]{64}\z")) throw new InvalidOperationException($"subdid: document hash \"{h}\" is not 32 bytes");
         return h;
     }
 

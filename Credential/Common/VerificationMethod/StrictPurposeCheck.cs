@@ -1,3 +1,5 @@
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
+
 namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
 public static class RevocationReasons
@@ -18,14 +20,14 @@ public static class StrictPurposeCheck
                 $"verification method '{vm.Id}' revoked with hard reason '{vm.RevocationReason}'");
         }
 
-        if (!string.IsNullOrEmpty(vm.Revoked))
+        if (vm.Revoked != null)
         {
-            var created = DateTime.Parse(proofCreated, null, System.Globalization.DateTimeStyles.RoundtripKind);
-            var revoked = DateTime.Parse(vm.Revoked, null, System.Globalization.DateTimeStyles.RoundtripKind);
+            var revoked = ParseTimestamp(vm.Revoked, $"verification method '{vm.Id}' revoked");
+            var created = ParseTimestamp(proofCreated, "proof.created");
             if (created >= revoked)
             {
                 throw new InvalidOperationException(
-                    $"verification method '{vm.Id}' was revoked at {revoked:o}; proof.created {created:o} is not earlier");
+                    $"verification method '{vm.Id}' was revoked at {Rfc3339.FormatUtcSeconds(revoked)}; proof.created {Rfc3339.FormatUtcSeconds(created)} is not earlier");
             }
         }
 
@@ -40,6 +42,18 @@ public static class StrictPurposeCheck
         {
             throw new InvalidOperationException(
                 $"verification method '{vm.Id}' is not granted purpose '{proofPurpose}' on DID '{doc.Id}'");
+        }
+    }
+
+    private static DateTimeOffset ParseTimestamp(string s, string what)
+    {
+        try
+        {
+            return Rfc3339.Parse(s);
+        }
+        catch (FormatException e)
+        {
+            throw new InvalidOperationException($"invalid {what} timestamp '{s}': {e.Message}", e);
         }
     }
 

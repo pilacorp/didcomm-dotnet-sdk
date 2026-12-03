@@ -1,7 +1,11 @@
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.DidV2;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Did;
+
+/// <summary>Go's <c>did.ErrAlreadyRevoked</c>: the verification method is already revoked and the call may not change it.</summary>
+public sealed class AlreadyRevokedException(string message) : InvalidOperationException(message);
 
 public static class VmOps
 {
@@ -57,11 +61,11 @@ public static class VmOps
         ArgumentNullException.ThrowIfNull(doc);
         if (string.IsNullOrEmpty(oldKid)) throw new InvalidOperationException("old_kid is required");
         var old = FindVerificationMethod(doc, oldKid) ?? throw new InvalidOperationException($"verification method not found: {oldKid}");
-        if (!string.IsNullOrEmpty(old.Revoked)) throw new InvalidOperationException($"verification method \"{old.Id}\" is already revoked");
+        if (!string.IsNullOrEmpty(old.Revoked)) throw new AlreadyRevokedException($"verification method is already revoked: \"{old.Id}\"");
         var purposes = PurposesOfKid(doc, old.Id);
         var newId = AddVerificationMethod(doc, newVm, purposes);
         var after = FindVerificationMethod(doc, oldKid) ?? throw new InvalidOperationException($"verification method index mismatch after append: {oldKid}");
-        after.Revoked = (revokedAt ?? DateTimeOffset.UtcNow).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+        after.Revoked = RevokedTimestamp(revokedAt);
         after.RevocationReason = string.IsNullOrEmpty(reason) ? "superseded" : reason;
         EnsureContext(doc, DidDocuments.CidContext);
         return newId;
@@ -75,10 +79,18 @@ public static class VmOps
         var vm = FindVerificationMethod(doc, kid) ?? throw new InvalidOperationException($"verification method not found: {kid}");
         if (!string.IsNullOrEmpty(vm.Revoked))
         {
-            var at = DateTimeOffset.Parse(vm.Revoked).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ");
-            throw new InvalidOperationException($"verification method \"{vm.Id}\" is already revoked at {at} (reason: {vm.RevocationReason})");
+            // A key retired for a soft reason may leak later: raising it to keyCompromise is the only change
+            // allowed, and it keeps the first revoked time.
+            if (reason == RevocationReasons.KeyCompromise && vm.RevocationReason != RevocationReasons.KeyCompromise)
+            {
+                vm.RevocationReason = reason;
+                EnsureContext(doc, DidDocuments.CidContext);
+                return;
+            }
+            var at = Rfc3339.FormatUtcSeconds(Rfc3339.Parse(vm.Revoked));
+            throw new AlreadyRevokedException($"verification method is already revoked: \"{vm.Id}\" at {at} (reason: {vm.RevocationReason})");
         }
-        vm.Revoked = (revokedAt ?? DateTimeOffset.UtcNow).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+        vm.Revoked = RevokedTimestamp(revokedAt);
         vm.RevocationReason = reason;
         EnsureContext(doc, DidDocuments.CidContext);
     }
@@ -103,6 +115,10 @@ public static class VmOps
         ValidatePurposes(purposes);
         foreach (var p in purposes) RemovePurpose(doc, p, kid);
     }
+
+    // Go stores revoked as *time.Time and marshals RFC3339Nano with the caller's offset; a zero time means now.
+    private static string RevokedTimestamp(DateTimeOffset? revokedAt) =>
+        Rfc3339.Format(revokedAt is { UtcTicks: not 0 } t ? t : DateTimeOffset.UtcNow);
 
     private static string VmTypeFor(VerificationMethodEntry vm)
     {
@@ -141,7 +157,7 @@ public static class VmOps
         var trimmed = Hex.Normalize(h);
         try
         {
-            return Hex.ToHex(EthCrypto.CompressSecp256k1(Hex.ToBytes(trimmed)), prefix: false);
+            return Hex.ToHex(EthCrypto.CompressSecp256k1(Hex.Decode(trimmed)), prefix: false);
         }
         catch
         {

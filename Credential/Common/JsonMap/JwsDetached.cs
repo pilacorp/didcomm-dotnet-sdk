@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.JsonMap;
 
@@ -69,28 +70,13 @@ public static class JwsDetached
 
     public static byte[] DecodeCanonicalSignature(string encSig)
     {
-        var decoded = Base64UrlDecode(encSig);
-        var reencoded = Base64UrlEncode(decoded);
-        if (!reencoded.Equals(encSig, StringComparison.Ordinal))
+        try
         {
-            throw new InvalidOperationException("non-canonical base64url jws signature");
+            return Base64UrlDecode(encSig);
         }
-        return decoded;
-    }
-
-    private static string Base64UrlEncode(byte[] input)
-    {
-        return Convert.ToBase64String(input).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-    }
-
-    private static byte[] Base64UrlDecode(string input)
-    {
-        var base64 = input.Replace('-', '+').Replace('_', '/');
-        switch (base64.Length % 4)
+        catch (FormatException ex)
         {
-            case 2: base64 += "=="; break;
-            case 3: base64 += "="; break;
+            throw new InvalidOperationException($"non-canonical base64url jws signature: {ex.Message}");
         }
-        return Convert.FromBase64String(base64);
     }
 }

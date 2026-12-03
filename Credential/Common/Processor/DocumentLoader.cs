@@ -36,10 +36,14 @@ public static class ContextFetcher
     public const int MaxContextRequests = 16;
     public const int MaxCachedContexts = 64;
 
-    /// <summary>Bounds one fetch: all its requests, each body included. Mutable so tests can shorten it.</summary>
-    public static TimeSpan FetchTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    /// <summary>Go's http.Client refuses the 10th redirect of one GET.</summary>
+    private const int MaxRedirects = 10;
 
-    private sealed record Cached(string Raw, int Size, Uri DocumentUrl);
+    /// <summary>Bounds one fetch: all its requests, each body included. Internal so only tests can shorten it.</summary>
+    internal static TimeSpan FetchTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    // The parsed document: only a body that parsed is cached. Every caller gets its own copy.
+    private sealed record Cached(JToken Doc, int Size, Uri DocumentUrl);
 
     private static readonly object Gate = new();
     private static readonly Dictionary<string, Cached> Cache = new();
@@ -74,11 +78,7 @@ public static class ContextFetcher
                 Cache[key] = entry;
             }
         }
-        try
-        {
-            return (new RemoteDocument { DocumentUrl = entry.DocumentUrl, Document = JToken.Parse(entry.Raw) }, entry.Size);
-        }
-        catch (Exception e) { throw new ContextLoadException(e); }
+        return (new RemoteDocument { DocumentUrl = entry.DocumentUrl, Document = entry.Doc.DeepClone() }, entry.Size);
     }
 
     private static Cached Fetch(Uri uri)
@@ -89,6 +89,7 @@ public static class ContextFetcher
 
         using var cts = new CancellationTokenSource(FetchTimeout);
         var current = uri;
+        var redirects = 0;
         for (var requests = 1; ; requests++)
         {
             if (requests > MaxContextRequests) throw new ContextRequestsException();
@@ -96,27 +97,33 @@ public static class ContextFetcher
             req.Headers.TryAddWithoutValidation("Accept", "application/ld+json, application/json;q=0.9");
             using var resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
 
-            if ((int)resp.StatusCode is >= 300 and < 400 && resp.Headers.Location is { } loc)
-            {
-                current = Resolve(current, loc.OriginalString);
-                continue;
-            }
-            // An alternate is loaded by following it, so it faces the scheme check too.
+            // An alternate is loaded by following it, so it faces the scheme check too, on every response.
             Uri? alternate = null;
             foreach (var target in AlternateTargets(resp))
             {
                 var next = Resolve(current, target);
                 alternate ??= next;
             }
-            resp.EnsureSuccessStatusCode();
+            // Go's http.Client follows only these, and refuses the 10th redirect of one GET.
+            if (resp.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
+                    or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+                && resp.Headers.Location is { } loc)
+            {
+                if (++redirects >= MaxRedirects) throw new InvalidOperationException($"stopped after {MaxRedirects} redirects");
+                current = Resolve(current, loc.OriginalString);
+                continue;
+            }
+            // json-gold accepts 200 only.
+            if (resp.StatusCode != HttpStatusCode.OK) throw new HttpRequestException($"bad response status code: {(int)resp.StatusCode}");
             var media = resp.Content.Headers.ContentType?.MediaType ?? "";
             if (alternate != null && !(media == "application/json" || media.EndsWith("+json", StringComparison.Ordinal)))
             {
                 current = alternate;
+                redirects = 0; // json-gold loads an alternate with a new GET
                 continue;
             }
-            var raw = ReadCapped(resp.Content.ReadAsStream(cts.Token), cts.Token);
-            return new Cached(raw.Item1, raw.Item2, current);
+            var (raw, size) = ReadCapped(resp.Content.ReadAsStream(cts.Token), cts.Token);
+            return new Cached(JToken.Parse(raw), size, current);
         }
     }
 
@@ -200,16 +207,47 @@ public sealed class ContextBudget
     public static readonly TimeSpan MaxContextLoadTime = TimeSpan.FromSeconds(30);
     public const int MaxContextBytesPerOperation = 4 << 20;
 
-    // Bundled W3C contexts resolve offline. Their loads include no remote context and spend bytes, not loads.
+    // Bundled W3C contexts resolve offline, from resources embedded in this assembly (Go: //go:embed), never
+    // from disk. Their loads include no remote context and spend bytes, not loads. The keys are Go's
+    // wellKnownContexts (processor.go) and the files are Go's byte for byte, except:
+    //  - w3c.credential.v2.json: verifiableCredential drops "@type": "@id" and "@container": "@graph" (as
+    //    credential-typescript-sdk PR #11). json-gold, which Go uses, puts an embedded VC's statements in the
+    //    default graph despite the @graph container; dotNetRDF honours it and puts them in a named graph, so
+    //    the same VP gave different N-Quads and a JSON-LD VP with an embedded VC verified in neither direction.
+    //    Without the container dotNetRDF yields json-gold's N-Quads (pinned by a test).
+    //  - citizenship/v4rc1 is bundled here only (the W3C ecdsa-sd-2023 vectors use it).
     private static readonly Dictionary<string, string> WellKnown = new()
     {
+        ["https://www.w3.org/2018/credentials/v1"] = "w3c.credential.v1.json",
+        ["https://www.w3.org/2018/credentials/v1.jsonld"] = "w3c.credential.v1.json",
         ["https://www.w3.org/ns/credentials/v2"] = "w3c.credential.v2.json",
         ["https://www.w3.org/ns/credentials/v2.jsonld"] = "w3c.credential.v2.json",
         ["https://www.w3.org/ns/credentials/examples/v2"] = "w3c.credential.examples.v2.json",
         ["https://www.w3.org/ns/credentials/examples/v2.jsonld"] = "w3c.credential.examples.v2.json",
+        ["https://w3id.org/security/data-integrity/v2"] = "w3c.security.data-integrity.v2.json",
+        ["https://w3id.org/security/v1"] = "w3c.security.v1.json",
+        ["https://w3id.org/security/v2"] = "w3c.security.v2.json",
+        ["https://w3id.org/security/suites/secp256k1-2019/v1"] = "w3c.security.secp256k1-2019.v1.json",
         ["https://w3id.org/citizenship/v4rc1"] = "w3c.citizenship.v4rc1.json",
         ["https://w3id.org/citizenship/v4rc1.jsonld"] = "w3c.citizenship.v4rc1.json",
     };
+
+    /// <summary>The bundled context bytes by URL, read once from the assembly.</summary>
+    internal static readonly IReadOnlyDictionary<string, byte[]> Bundled = LoadBundled();
+
+    private static Dictionary<string, byte[]> LoadBundled()
+    {
+        var asm = typeof(ContextBudget).Assembly;
+        var byName = WellKnown.Values.Distinct().ToDictionary(n => n, n =>
+        {
+            using var s = asm.GetManifestResourceStream("contexts/" + n)
+                ?? throw new InvalidOperationException($"bundled context {n} is missing from the assembly");
+            using var ms = new MemoryStream();
+            s.CopyTo(ms);
+            return ms.ToArray();
+        });
+        return WellKnown.ToDictionary(kv => kv.Key, kv => byName[kv.Value]);
+    }
 
     public int Loads { get; set; }
     public int Bytes { get; set; }
@@ -219,16 +257,11 @@ public sealed class ContextBudget
     /// <summary>The dotNetRDF DocumentLoader delegate.</summary>
     public RemoteDocument Load(Uri uri, JsonLdLoaderOptions? options)
     {
-        if (WellKnown.TryGetValue(uri.ToString(), out var name))
+        if (Bundled.TryGetValue(uri.ToString(), out var data))
         {
-            var path = new[] { name, Path.Combine("Credential", "Common", "Crypto", name), $"Credential/Common/Crypto/{name}", Path.Combine(AppContext.BaseDirectory, "Credential", "Common", "Crypto", name) }
-                .FirstOrDefault(File.Exists);
-            if (path != null)
-            {
-                var text = File.ReadAllText(path);
-                if ((Bytes += Encoding.UTF8.GetByteCount(text)) > MaxContextBytesPerOperation) throw new ContextOverflowException();
-                return new RemoteDocument { DocumentUrl = uri, Document = JToken.Parse(text) };
-            }
+            if ((Bytes += data.Length) > MaxContextBytesPerOperation) throw new ContextOverflowException();
+            // Parsed fresh per load, so the library can never mutate a shared context.
+            return new RemoteDocument { DocumentUrl = uri, Document = JToken.Parse(Encoding.UTF8.GetString(data)) };
         }
         if (++Loads > MaxContextLoads || DateTime.UtcNow > Deadline) throw new ContextOverflowException();
         var (doc, size) = ContextFetcher.Load(uri);

@@ -1,3 +1,4 @@
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.DidV2;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
@@ -48,11 +49,10 @@ public static class ResolveSigningVm
             throw new InvalidOperationException(
                 $"verification method '{vm.Id}' revoked with hard reason '{vm.RevocationReason}'");
         }
-        if (!string.IsNullOrEmpty(vm.Revoked))
+        if (vm.Revoked != null)
         {
-            var revoked = DateTimeOffset.Parse(vm.Revoked).UtcDateTime;
             throw new InvalidOperationException(
-                $"verification method '{vm.Id}' was revoked at {revoked:yyyy-MM-ddTHH:mm:ssZ}");
+                $"verification method '{vm.Id}' was revoked at {Rfc3339.FormatUtcSeconds(Rfc3339.Parse(vm.Revoked))}");
         }
         EnsureVmAuthorizedForPurpose(doc, vm.Id, purpose);
         return new SigningVm { Vm = vm, Url = vm.Id };
@@ -69,7 +69,7 @@ public static class ResolveSigningVm
         var bestN = -1;
         foreach (var vm in doc.VerificationMethod)
         {
-            if (!string.IsNullOrEmpty(vm.Revoked)) continue;
+            if (vm.Revoked != null) continue;
             if (!IdInPurposeArray(vm.Id, doc.Id, purposeArr)) continue;
             var n = ParseSequentialFragment(vm.Id, doc.Id) ?? 0;
             if (n > bestN)

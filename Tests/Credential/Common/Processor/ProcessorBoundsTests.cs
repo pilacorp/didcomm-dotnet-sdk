@@ -261,8 +261,10 @@ public class ProcessorBoundsTests : IDisposable
             ["@id"] = "https://example.org/s", ["name"] = "n",
             ["undefinedTerm"] = "x",
         };
-        var legacy = Encoding.UTF8.GetString(Canonicalizer.CanonicalizeWithoutProof(Dict(doc)));
+        var legacy = Encoding.UTF8.GetString(Canonicalizer.CanonicalizeWithoutProof(Dict(doc), legacyStringScalars: true));
         Assert.DoesNotContain("undefinedTerm", legacy);
+        // The modern path refuses it, as Go's Canonicalize does.
+        Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeWithoutProof(Dict(doc)));
     }
 
     // ---- term definition bounds -----------------------------------------------------------------
@@ -608,8 +610,7 @@ public class ProcessorBoundsTests : IDisposable
         using var srv = UseServer(c => WriteContext(c));
         var uri = new Uri(srv.Url + "/ctx");
         var (_, remote) = ContextFetcher.Load(uri);
-        var bundledPath = Path.Combine(AppContext.BaseDirectory, "Credential", "Common", "Crypto", "w3c.credential.v2.json");
-        foreach (var (u, size) in new[] { (uri, remote), (new Uri("https://www.w3.org/ns/credentials/v2"), Encoding.UTF8.GetByteCount(File.ReadAllText(bundledPath))) })
+        foreach (var (u, size) in new[] { (uri, remote), (new Uri("https://www.w3.org/ns/credentials/v2"), ContextBudget.Bundled["https://www.w3.org/ns/credentials/v2"].Length) })
         {
             new ContextBudget { Bytes = ContextBudget.MaxContextBytesPerOperation - size }.Load(u, null);
             Assert.Throws<ContextOverflowException>(() => new ContextBudget { Bytes = ContextBudget.MaxContextBytesPerOperation - size + 1 }.Load(u, null));
@@ -643,5 +644,198 @@ public class ProcessorBoundsTests : IDisposable
             var e = Record.Exception(() => entry(bad));
             Assert.True(e == null || e is InvalidOperationException, $"{fn}: {e?.GetType().FullName}");
         }
+    }
+
+    // ---- redirects and status, as Go's http.Client and json-gold ---------------------------
+
+    private static CtxServer RedirectServer(int code) => UseServer(c =>
+    {
+        var path = c.Request.Url!.AbsolutePath;
+        if (path.StartsWith("/r/") && int.TryParse(path[3..], out var n) && n > 0)
+        {
+            c.Response.StatusCode = code;
+            c.Response.RedirectLocation = $"/r/{n - 1}";
+            return;
+        }
+        WriteContext(c);
+    });
+
+    // Go's client stops at the 10th redirect of one GET.
+    [Fact]
+    public void LoadDocument_StopsAtTheTenthRedirect()
+    {
+        using var srv = RedirectServer(302);
+        ContextFetcher.Load(new Uri(srv.Url + "/r/9"));
+        foreach (var n in new[] { 10, 11, 15 })
+            Assert.IsType<ContextLoadException>(Record.Exception(() => ContextFetcher.Load(new Uri(srv.Url + $"/r/{n}"))));
+    }
+
+    [Theory]
+    [InlineData(301)]
+    [InlineData(302)]
+    [InlineData(303)]
+    [InlineData(307)]
+    [InlineData(308)]
+    public void LoadDocument_FollowsGoRedirectCodes(int code)
+    {
+        using var srv = RedirectServer(code);
+        ContextFetcher.Load(new Uri(srv.Url + "/r/1"));
+    }
+
+    // Go follows no other 3xx, and json-gold accepts only 200.
+    [Theory]
+    [InlineData(300)]
+    [InlineData(304)]
+    [InlineData(305)]
+    public void LoadDocument_RefusesOtherRedirectCodes(int code)
+    {
+        using var srv = RedirectServer(code);
+        Assert.IsType<ContextLoadException>(Record.Exception(() => ContextFetcher.Load(new Uri(srv.Url + "/r/1"))));
+    }
+
+    [Theory]
+    [InlineData(201)]
+    [InlineData(203)]
+    [InlineData(206)]
+    public void LoadDocument_RequiresStatus200(int code)
+    {
+        using var srv = UseServer(c => { c.Response.StatusCode = code; WriteContext(c); });
+        Assert.IsType<ContextLoadException>(Record.Exception(() => ContextFetcher.Load(new Uri(srv.Url + "/ctx"))));
+    }
+
+    // A body that does not parse is not cached: the next load fetches again.
+    [Fact]
+    public void LoadDocument_DoesNotCacheUnparsableBody()
+    {
+        var first = 1;
+        using var srv = UseServer(c =>
+        {
+            if (Interlocked.Exchange(ref first, 0) == 1) Write(c, "<html>not json</html>", "application/json");
+            else WriteContext(c);
+        });
+        var uri = new Uri(srv.Url + "/ctx");
+        Assert.IsType<ContextLoadException>(Record.Exception(() => ContextFetcher.Load(uri)));
+        Assert.Equal(0, ContextFetcher.CacheCount);
+        ContextFetcher.Load(uri);
+        Assert.Equal(1, ContextFetcher.CacheCount);
+    }
+
+    // ---- bundled contexts --------------------------------------------------------------------
+
+    // Go's wellKnownContexts keys (processor.go), all served from the assembly, never the network.
+    public static readonly TheoryData<string> GoBundledUrls = new()
+    {
+        "https://www.w3.org/2018/credentials/v1",
+        "https://www.w3.org/2018/credentials/v1.jsonld",
+        "https://www.w3.org/ns/credentials/v2",
+        "https://www.w3.org/ns/credentials/v2.jsonld",
+        "https://www.w3.org/ns/credentials/examples/v2",
+        "https://www.w3.org/ns/credentials/examples/v2.jsonld",
+        "https://w3id.org/security/data-integrity/v2",
+        "https://w3id.org/security/v1",
+        "https://w3id.org/security/v2",
+        "https://w3id.org/security/suites/secp256k1-2019/v1",
+    };
+
+    [Theory]
+    [MemberData(nameof(GoBundledUrls))]
+    public void BundledContexts_LoadOffline(string url)
+    {
+        ContextFetcher.SetHttpClient(new HttpClient(new SocketsHttpHandler
+        {
+            ConnectCallback = (_, _) => throw new InvalidOperationException("network used"),
+        }));
+        var budget = new ContextBudget();
+        var doc = budget.Load(new Uri(url), null);
+        Assert.NotNull(((JToken)doc.Document)["@context"]);
+        Assert.Equal(0, budget.Loads);
+    }
+
+    // A file in the working directory must not replace a bundled context.
+    [Fact]
+    public void BundledContexts_IgnoreTheWorkingDirectory()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var cwd = Environment.CurrentDirectory;
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "w3c.credential.v2.json"), "{\"@context\":{\"planted\":\"https://evil.example/planted\"}}");
+            Environment.CurrentDirectory = dir;
+            var doc = (JToken)new ContextBudget().Load(new Uri("https://www.w3.org/ns/credentials/v2"), null).Document;
+            Assert.Null(doc["@context"]!["planted"]);
+            Assert.NotNull(doc["@context"]!["VerifiableCredential"]);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = cwd;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // Cross-SDK VP: Go (json-gold) puts an embedded VC's triples in the default graph although
+    // credentials/v2 declares verifiableCredential "@container": "@graph". The expected N-Quads were
+    // produced by go-credential-sdk processor.CanonicalizeDocument (6e9fde1) on this exact VP.
+    private const string EmbeddedVcPresentation = """
+        {
+          "@context": ["https://www.w3.org/ns/credentials/v2"],
+          "type": ["VerifiablePresentation"],
+          "holder": "did:nda:testnet:0x3b5a8585b78628410530014c094abb86f6b33cdd",
+          "verifiableCredential": [
+            {
+              "@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"],
+              "id": "urn:uuid:78cdaacd-eabd-4253-bf30-535635425642",
+              "type": ["VerifiableCredential"],
+              "issuer": "did:nda:testnet:0xe71963787f8d5e328cd12b7a78b0d26062e1f31e",
+              "validFrom": "2025-10-23T08:23:20Z",
+              "credentialSubject": {
+                "id": "did:nda:testnet:0x3b5a8585b78628410530014c094abb86f6b33cdd",
+                "result": "matched"
+              },
+              "proof": {
+                "type": "DataIntegrityProof",
+                "cryptosuite": "ecdsa-rdfc-2019",
+                "created": "2025-10-23T08:23:20Z",
+                "proofPurpose": "assertionMethod",
+                "verificationMethod": "did:nda:testnet:0xe71963787f8d5e328cd12b7a78b0d26062e1f31e#key-1",
+                "proofValue": "zabc"
+              }
+            },
+            {
+              "@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"],
+              "type": ["VerifiableCredential"],
+              "issuer": "did:nda:testnet:0xe71963787f8d5e328cd12b7a78b0d26062e1f31e",
+              "credentialSubject": { "name": "Alice" }
+            }
+          ]
+        }
+        """;
+
+    private const string GoEmbeddedVcNQuads =
+        "<did:nda:testnet:0x3b5a8585b78628410530014c094abb86f6b33cdd> <https://www.w3.org/ns/credentials/examples#result> \"matched\" .\n" +
+        "<urn:uuid:78cdaacd-eabd-4253-bf30-535635425642> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://www.w3.org/2018/credentials#VerifiableCredential> .\n" +
+        "<urn:uuid:78cdaacd-eabd-4253-bf30-535635425642> <https://w3id.org/security#proof> _:c14n3 .\n" +
+        "<urn:uuid:78cdaacd-eabd-4253-bf30-535635425642> <https://www.w3.org/2018/credentials#credentialSubject> <did:nda:testnet:0x3b5a8585b78628410530014c094abb86f6b33cdd> .\n" +
+        "<urn:uuid:78cdaacd-eabd-4253-bf30-535635425642> <https://www.w3.org/2018/credentials#issuer> <did:nda:testnet:0xe71963787f8d5e328cd12b7a78b0d26062e1f31e> .\n" +
+        "<urn:uuid:78cdaacd-eabd-4253-bf30-535635425642> <https://www.w3.org/2018/credentials#validFrom> \"2025-10-23T08:23:20Z\"^^<http://www.w3.org/2001/XMLSchema#dateTime> .\n" +
+        "_:c14n0 <http://purl.org/dc/terms/created> \"2025-10-23T08:23:20Z\"^^<http://www.w3.org/2001/XMLSchema#dateTime> _:c14n3 .\n" +
+        "_:c14n0 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://w3id.org/security#DataIntegrityProof> _:c14n3 .\n" +
+        "_:c14n0 <https://w3id.org/security#cryptosuite> \"ecdsa-rdfc-2019\"^^<https://w3id.org/security#cryptosuiteString> _:c14n3 .\n" +
+        "_:c14n0 <https://w3id.org/security#proofPurpose> <https://w3id.org/security#assertionMethod> _:c14n3 .\n" +
+        "_:c14n0 <https://w3id.org/security#proofValue> \"zabc\"^^<https://w3id.org/security#multibase> _:c14n3 .\n" +
+        "_:c14n0 <https://w3id.org/security#verificationMethod> <did:nda:testnet:0xe71963787f8d5e328cd12b7a78b0d26062e1f31e#key-1> _:c14n3 .\n" +
+        "_:c14n1 <https://schema.org/name> \"Alice\" .\n" +
+        "_:c14n2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://www.w3.org/2018/credentials#VerifiablePresentation> .\n" +
+        "_:c14n2 <https://www.w3.org/2018/credentials#holder> <did:nda:testnet:0x3b5a8585b78628410530014c094abb86f6b33cdd> .\n" +
+        "_:c14n2 <https://www.w3.org/2018/credentials#verifiableCredential> <urn:uuid:78cdaacd-eabd-4253-bf30-535635425642> .\n" +
+        "_:c14n2 <https://www.w3.org/2018/credentials#verifiableCredential> _:c14n4 .\n" +
+        "_:c14n4 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://www.w3.org/2018/credentials#VerifiableCredential> .\n" +
+        "_:c14n4 <https://www.w3.org/2018/credentials#credentialSubject> _:c14n1 .\n" +
+        "_:c14n4 <https://www.w3.org/2018/credentials#issuer> <did:nda:testnet:0xe71963787f8d5e328cd12b7a78b0d26062e1f31e> .\n";
+
+    [Fact]
+    public void Canonicalize_PresentationWithEmbeddedCredential_MatchesGo()
+    {
+        var vp = JsonSerializer.Deserialize<Dictionary<string, object?>>(EmbeddedVcPresentation)!;
+        Assert.Equal(GoEmbeddedVcNQuads, Encoding.UTF8.GetString(Canonicalizer.CanonicalizeWithoutProof(vp)));
     }
 }

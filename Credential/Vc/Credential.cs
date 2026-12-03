@@ -365,7 +365,7 @@ public static class Credential
     private static bool IsJwtCredential(string valStr)
     {
         valStr = valStr.Trim('"');
-        var regex = new Regex(@"^[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+$");
+        var regex = new Regex(@"\A[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\z");
         return regex.IsMatch(valStr);
     }
 }

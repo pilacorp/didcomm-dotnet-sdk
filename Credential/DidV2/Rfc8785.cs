@@ -12,23 +12,62 @@ namespace Pila.CredentialSdk.DidComm.Credential.DidV2;
 /// </summary>
 public sealed class Rfc8785
 {
-    // ponytail: Go's ParseFloat also takes hex floats ("0x1p-2"); those are rejected here.
+    // ponytail: Go's ParseFloat also takes hex floats ("0x1p-2") and digit underscores ("1_000"); those are
+    // rejected here. Go's json.Marshal never writes them, so only direct Transform callers can see the gap.
     private static readonly Regex Number = new(@"\A[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\z", RegexOptions.CultureInvariant);
     private const string AsciiEscapes = "\\\"bfnrt";
     private const string BinaryEscapes = "\\\"\b\f\n\r\t";
-    // Go has no cap (and dies with an unrecoverable stack overflow); keep parity with the Python port.
-    private const int MaxDepth = 200;
+    // Go has no depth cap (its goroutine stack grows to 1 GB); Go documents nest at most 10000 deep. Input
+    // deeper than ShallowDepth is parsed on a thread with DeepStackBytes of stack, which holds MaxDepth levels.
+    // ponytail: past MaxDepth it is refused where Go would still canonicalize.
+    private const int ShallowDepth = 256;
+    private const int MaxDepth = 100_000;
+    private const int DeepStackBytes = 256 * 1024 * 1024;
 
     private readonly byte[] _d;
     private int _i;
-    private int _depth;
 
     private Rfc8785(byte[] data) => _d = data;
 
     public static byte[] Transform(string json)
     {
         ArgumentNullException.ThrowIfNull(json);
-        return new Rfc8785(Encoding.UTF8.GetBytes(json)).Run();
+        var data = Encoding.UTF8.GetBytes(json);
+        var depth = MaxNesting(data);
+        if (depth > MaxDepth) throw Fail("canonicalizer: nesting exceeds maximum depth");
+        if (depth <= ShallowDepth) return new Rfc8785(data).Run();
+        byte[]? result = null;
+        Exception? error = null;
+        var t = new Thread(() =>
+        {
+            try { result = new Rfc8785(data).Run(); }
+            catch (Exception e) { error = e; }
+        }, DeepStackBytes);
+        t.Start();
+        t.Join();
+        if (error != null) throw error;
+        return result!;
+    }
+
+    // Deepest bracket nesting outside strings; brackets in malformed input may over-count, which only
+    // moves the parse to the big-stack thread.
+    private static int MaxNesting(byte[] d)
+    {
+        int depth = 0, max = 0;
+        var inString = false;
+        for (var i = 0; i < d.Length; i++)
+        {
+            var c = d[i];
+            if (inString)
+            {
+                if (c == '\\') i++;
+                else if (c == '"') inString = false;
+            }
+            else if (c == '"') inString = true;
+            else if (c is (byte)'[' or (byte)'{') max = Math.Max(max, ++depth);
+            else if (c is (byte)']' or (byte)'}') depth--;
+        }
+        return max;
     }
 
     private static InvalidOperationException Fail(string msg) => new(msg);
@@ -107,12 +146,7 @@ public sealed class Rfc8785
         }
     }
 
-    private byte[] Nested(Func<byte[]> parse)
-    {
-        if (++_depth > MaxDepth) throw Fail("canonicalizer: nesting exceeds maximum depth");
-        try { return parse(); }
-        finally { _depth--; }
-    }
+    private static byte[] Nested(Func<byte[]> parse) => parse();
 
     private byte[] ParseQuotedString()
     {

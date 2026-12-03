@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Pila.CredentialSdk.DidComm.Credential.Common.JsonMap;
+using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 using Xunit;
 
@@ -50,7 +51,7 @@ public class GoInteropFixturesTests : IDisposable
         var (port, _) = StartDidResolver("did:example:legacy-issuer", "did:example:legacy-issuer#key-1", LegacyPub);
         CredentialConfig.Init($"http://127.0.0.1:{port}");
         var map = JsonSerializer.Deserialize<JsonMap>(LegacyHexVc)!;
-        Assert.True(map.VerifyProof(CredentialConfig.BaseUrl));
+        Assert.True(map.VerifyProof(new VerificationMethodResolver(CredentialConfig.BaseUrl, allowPrivateHosts: true)));
     }
 
     [Fact]
@@ -88,7 +89,7 @@ public class GoInteropFixturesTests : IDisposable
                 ["type"] = new List<object> { "VerifiableCredential" }
             };
             map.AddECDSAProof(priv, vmId, "assertionMethod", CredentialConfig.BaseUrl);
-            Assert.True(map.VerifyProof(CredentialConfig.BaseUrl));
+            Assert.True(map.VerifyProof(new VerificationMethodResolver(CredentialConfig.BaseUrl, allowPrivateHosts: true)));
             var proof = JsonMap.ParseRawToProof(map["proof"]);
             Assert.StartsWith("z", proof!.ProofValue);
         }
@@ -112,6 +113,9 @@ public class GoInteropFixturesTests : IDisposable
         var contents = new CredentialContents
         {
             Issuer = "did:example:issuer",
+            // credentials/v2 defines issuer only inside the VerifiableCredential type: without it Go's
+            // Canonicalize refuses the document (undefined term) instead of signing nothing.
+            Types = new List<string> { "VerifiableCredential" },
             Context = new List<object> { "https://www.w3.org/ns/credentials/v2" }
         };
         var cred = JsonCredential.NewJsonCredential(contents);
