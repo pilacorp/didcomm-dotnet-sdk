@@ -210,7 +210,7 @@ public sealed class ContextBudget
     // Bundled W3C contexts resolve offline, from resources embedded in this assembly (Go: //go:embed), never
     // from disk. Their loads include no remote context and spend bytes, not loads. The keys are Go's
     // wellKnownContexts (processor.go) and the files are Go's byte for byte, except:
-    //  - w3c.credential.v2.json: verifiableCredential drops "@type": "@id" and "@container": "@graph" (as
+    //  - w3c.credential.v2.json: verifiableCredential drops "@type": "@id", "@container": "@graph" and the nulling "@context" (as
     //    credential-typescript-sdk PR #11). json-gold, which Go uses, puts an embedded VC's statements in the
     //    default graph despite the @graph container; dotNetRDF honours it and puts them in a named graph, so
     //    the same VP gave different N-Quads and a JSON-LD VP with an embedded VC verified in neither direction.

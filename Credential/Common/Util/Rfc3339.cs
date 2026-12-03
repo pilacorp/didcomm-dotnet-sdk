@@ -31,6 +31,13 @@ public static class Rfc3339
         }
     }
 
+    public static bool TryParse(string? s, out DateTimeOffset value)
+    {
+        try { value = Parse(s!); return true; }
+        catch (FormatException) { value = default; return false; }
+        catch (ArgumentNullException) { value = default; return false; }
+    }
+
     /// <summary>Go's <c>json.Marshal</c> of the time <c>json.Unmarshal</c> reads from <paramref name="s"/>.</summary>
     public static string Normalize(string s)
     {
