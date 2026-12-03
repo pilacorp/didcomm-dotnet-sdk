@@ -227,7 +227,9 @@ public sealed class ContextBudget
             {
                 var text = File.ReadAllText(path);
                 if ((Bytes += Encoding.UTF8.GetByteCount(text)) > MaxContextBytesPerOperation) throw new ContextOverflowException();
-                return new RemoteDocument { DocumentUrl = uri, Document = JToken.Parse(text) };
+                var parsed = JToken.Parse(text);
+                if (name == "w3c.credential.v2.json") GoCompatibleV2(parsed);
+                return new RemoteDocument { DocumentUrl = uri, Document = parsed };
             }
         }
         if (++Loads > MaxContextLoads || DateTime.UtcNow > Deadline) throw new ContextOverflowException();
@@ -236,6 +238,22 @@ public sealed class ContextBudget
         Terms.AddDocument(doc.Document as JToken);
         Terms.Check(ContextTerms.MaxContextTerms);
         return doc;
+    }
+
+    /// <summary>
+    /// json-gold (Go) applies a term's scoped context before it reads the term's @container and @type, so v2's
+    /// VerifiablePresentation.verifiableCredential (@container: @graph, @type: @id, @context: null) loses both
+    /// there: an embedded VC lands in the default graph and a JWT string is a plain literal. dotNetRDF keeps
+    /// them, so the same VP canonicalizes differently and a Go-signed VP fails here (and the reverse). Dropping
+    /// the keys reproduces Go's result (the TypeScript and Java SDKs do the same).
+    /// </summary>
+    private static void GoCompatibleV2(JToken root)
+    {
+        var term = root["@context"]?["VerifiablePresentation"]?["@context"]?["verifiableCredential"] as JObject;
+        if (term == null) return;
+        term.Remove("@container");
+        term.Remove("@type");
+        term.Remove("@context");
     }
 
     /// <summary>

@@ -194,7 +194,8 @@ public class JwtCredential : ICredential
         var hashMessage = Canonicalizer.ComputeDigest(Encoding.UTF8.GetBytes(_signingInput));
 
         // Sign the existing signing input
-        var signature = EcdsaSigner.Sign(hashMessage, privateKeyHex);
+        // A JWS ES256K signature is exactly r||s (64 bytes); Go refuses the 65-byte r||s||v form.
+        var signature = EcdsaSigner.Sign(hashMessage, privateKeyHex)[..64];
 
         // Update signature
         _signature = Util.Base64UrlEncode(signature);

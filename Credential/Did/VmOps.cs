@@ -75,7 +75,7 @@ public static class VmOps
         var vm = FindVerificationMethod(doc, kid) ?? throw new InvalidOperationException($"verification method not found: {kid}");
         if (!string.IsNullOrEmpty(vm.Revoked))
         {
-            var at = DateTimeOffset.Parse(vm.Revoked).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ");
+            var at = Common.Util.Rfc3339.Parse(vm.Revoked).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
             throw new InvalidOperationException($"verification method \"{vm.Id}\" is already revoked at {at} (reason: {vm.RevocationReason})");
         }
         vm.Revoked = (revokedAt ?? DateTimeOffset.UtcNow).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");

@@ -50,7 +50,7 @@ public static class ResolveSigningVm
         }
         if (!string.IsNullOrEmpty(vm.Revoked))
         {
-            var revoked = DateTimeOffset.Parse(vm.Revoked).UtcDateTime;
+            var revoked = Common.Util.Rfc3339.Parse(vm.Revoked).UtcDateTime;
             throw new InvalidOperationException(
                 $"verification method '{vm.Id}' was revoked at {revoked:yyyy-MM-ddTHH:mm:ssZ}");
         }

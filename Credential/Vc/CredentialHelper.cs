@@ -410,17 +410,17 @@ internal static class CredentialHelper
     {
         if (c.TryGetValue("validFrom", out var validFromObj) && validFromObj is string validFromStr)
         {
-            if (DateTime.TryParse(validFromStr, out var validFrom))
+            if (Common.Util.Rfc3339.TryParse(validFromStr, out var validFrom))
             {
-                contents.ValidFrom = validFrom.ToUniversalTime();
+                contents.ValidFrom = validFrom.UtcDateTime;
             }
         }
 
         if (c.TryGetValue("validUntil", out var validUntilObj) && validUntilObj is string validUntilStr)
         {
-            if (DateTime.TryParse(validUntilStr, out var validUntil))
+            if (Common.Util.Rfc3339.TryParse(validUntilStr, out var validUntil))
             {
-                contents.ValidUntil = validUntil.ToUniversalTime();
+                contents.ValidUntil = validUntil.UtcDateTime;
             }
         }
     }

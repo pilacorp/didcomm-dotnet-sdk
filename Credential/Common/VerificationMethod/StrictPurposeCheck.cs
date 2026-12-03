@@ -20,8 +20,11 @@ public static class StrictPurposeCheck
 
         if (!string.IsNullOrEmpty(vm.Revoked))
         {
-            var created = DateTime.Parse(proofCreated, null, System.Globalization.DateTimeStyles.RoundtripKind);
-            var revoked = DateTime.Parse(vm.Revoked, null, System.Globalization.DateTimeStyles.RoundtripKind);
+            // Go's time.Parse(time.RFC3339): invariant, strict, and offset-aware (a zone-less value is refused)
+            var created = Common.Util.Rfc3339.TryParse(proofCreated, out var c)
+                ? c : throw new InvalidOperationException($"invalid proof.created timestamp '{proofCreated}': not RFC 3339");
+            var revoked = Common.Util.Rfc3339.TryParse(vm.Revoked, out var r)
+                ? r : throw new InvalidOperationException($"invalid revoked timestamp '{vm.Revoked}': not RFC 3339");
             if (created >= revoked)
             {
                 throw new InvalidOperationException(

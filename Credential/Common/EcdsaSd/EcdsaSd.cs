@@ -50,6 +50,7 @@ public static class EcdsaSd
     /// </summary>
     public static string CreateBaseProof(JObject document, JObject proofConfig, string[] mandatoryPointers, string issuerPrivHex)
     {
+        CheckPointers(document, mandatoryPointers);
         var hmacKey = RandomNumberGenerator.GetBytes(32);
         var eph = GenerateP256();
         var ephPub = PubToMultikeyBytes(eph.Pub);
@@ -66,6 +67,7 @@ public static class EcdsaSd
     public static string CreateBaseProofDeterministic(JObject document, JObject proofConfig, string[] mandatoryPointers,
         byte[] hmacKey, string ephemeralPrivHex, string issuerPrivHex)
     {
+        CheckPointers(document, mandatoryPointers);
         var eph = P256FromPrivHex(ephemeralPrivHex);
         var ephPub = PubToMultikeyBytes(eph.Pub);
         return BuildBaseProof(document, proofConfig, mandatoryPointers, hmacKey, ephPub,
@@ -80,6 +82,7 @@ public static class EcdsaSd
     /// </summary>
     public static (JObject RevealDoc, string ProofValue) DeriveProof(JObject document, string baseProofValue, string[] selectivePointers)
     {
+        CheckPointers(document, selectivePointers);
         var dd = CreateDisclosureData(document, baseProofValue, selectivePointers);
         var proofValue = SerializeDisclosureProofValue(dd.BaseSignature, dd.PublicKey, dd.Signatures, dd.LabelMap, dd.MandatoryIndexes);
         return (dd.RevealDoc, proofValue);
@@ -465,6 +468,53 @@ public static class EcdsaSd
 
     // ----------------------------------------------------------- JSON pointer sel
 
+    /// <summary>
+    /// Refuses a pointer the caller supplies that is not "" and does not start with "/" (RFC 6901 section 3),
+    /// or that matches nothing in the document (VC-DI-ECDSA 3.4.12). Every pointer is checked, whatever the
+    /// order and whether or not "" is among them (Go #190 checkPointers). Used by CreateBaseProof and
+    /// DeriveProof only: SelectJsonLd also reads the mandatory pointers stored in an issued base proof, which
+    /// released versions signed without these checks.
+    /// </summary>
+    private static void CheckPointers(JObject document, string[] pointers)
+    {
+        foreach (var pointer in pointers)
+        {
+            if (pointer.Length != 0 && pointer[0] != '/')
+            {
+                throw new InvalidOperationException($"pointer \"{Abbreviate(pointer)}\" must start with /");
+            }
+        }
+        foreach (var pointer in pointers)
+        {
+            JToken node = document;
+            foreach (var token in ParsePointer(pointer))
+            {
+                var child = GetChild(node, token);
+                if (child == null)
+                {
+                    throw new InvalidOperationException($"pointer \"{Abbreviate(pointer)}\": JSON pointer does not match document");
+                }
+                node = child;
+            }
+        }
+    }
+
+    private static string Abbreviate(string pointer) => pointer.Length > 64 ? pointer[..64] : pointer;
+
+    /// <summary>An array index the selection has not filled; a null copied from the document is data, not a hole.</summary>
+    private sealed class HoleMarker
+    {
+    }
+
+    private static JToken NewHole()
+    {
+        var hole = JValue.CreateNull();
+        hole.AddAnnotation(new HoleMarker());
+        return hole;
+    }
+
+    private static bool IsHole(JToken? t) => t != null && t.Annotation<HoleMarker>() != null;
+
     private static List<object> ParsePointer(string pointer)
     {
         var parts = pointer.Split('/');
@@ -528,7 +578,8 @@ public static class EcdsaSd
         }
 
         var childSel = GetChild(sel, path);
-        if (childSel == null)
+        // a hole an earlier pointer left is not selected yet: a later pointer below it starts afresh there
+        if (childSel == null || IsHole(childSel))
         {
             childSel = childSource is JArray ? new JArray() : InitSelection(new JObject(), childSource);
             SetChild(sel, path, childSel);
@@ -583,7 +634,7 @@ public static class EcdsaSd
             case JArray a when path is int idx:
                 while (a.Count <= idx)
                 {
-                    a.Add(JValue.CreateNull());
+                    a.Add(NewHole());
                 }
                 if (!ReferenceEquals(a[idx], val))
                 {
@@ -606,9 +657,9 @@ public static class EcdsaSd
             case JArray a:
                 for (int i = a.Count - 1; i >= 0; i--)
                 {
-                    if (a[i].Type == JTokenType.Null)
+                    if (IsHole(a[i]))
                     {
-                        a.RemoveAt(i);
+                        a.RemoveAt(i); // items copied from the document, null included, stay
                     }
                     else
                     {
@@ -990,14 +1041,6 @@ public static class EcdsaSd
     private static string Base64UrlNoPad(byte[] data) =>
         Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    private static byte[] Base64UrlDecode(string s)
-    {
-        var b64 = s.Replace('-', '+').Replace('_', '/');
-        switch (b64.Length % 4)
-        {
-            case 2: b64 += "=="; break;
-            case 3: b64 += "="; break;
-        }
-        return Convert.FromBase64String(b64);
-    }
+    /// <summary>Strict raw base64url (RFC 7515 section 2), shared with every other decoder.</summary>
+    private static byte[] Base64UrlDecode(string s) => global::Pila.CredentialSdk.DidComm.Credential.Common.Util.Util.Base64UrlDecode(s);
 }

@@ -192,17 +192,31 @@ public static class Util
     }
 
     /// <summary>
-    /// Decodes base64url string to bytes.
+    /// Decodes a base64url string to bytes, as strictly as Go's <c>base64.RawURLEncoding</c> (RFC 7515 section 2):
+    /// no "=" padding, no standard-alphabet characters ("+", "/"), no line breaks and no stray trailing bits.
+    /// Every decoder of the SDK goes through here. Throws <see cref="FormatException"/>.
     /// </summary>
     public static byte[] Base64UrlDecode(string input)
     {
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.AsSpan().IndexOfAny("+/=\r\n \t".AsSpan()) >= 0)
+        {
+            throw new FormatException("base64url: illegal character");
+        }
         var base64 = input.Replace('-', '+').Replace('_', '/');
         switch (base64.Length % 4)
         {
             case 2: base64 += "=="; break;
             case 3: base64 += "="; break;
+            case 1: throw new FormatException("base64url: illegal length");
         }
-        return Convert.FromBase64String(base64);
+        var bytes = Convert.FromBase64String(base64);
+        // a non-zero pad bit would decode to the same bytes as the canonical form: refuse it
+        if (!Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_').Equals(input, StringComparison.Ordinal))
+        {
+            throw new FormatException("base64url: non-canonical encoding");
+        }
+        return bytes;
     }
 
     /// <summary>

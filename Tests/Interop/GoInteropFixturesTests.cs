@@ -50,7 +50,7 @@ public class GoInteropFixturesTests : IDisposable
         var (port, _) = StartDidResolver("did:example:legacy-issuer", "did:example:legacy-issuer#key-1", LegacyPub);
         CredentialConfig.Init($"http://127.0.0.1:{port}");
         var map = JsonSerializer.Deserialize<JsonMap>(LegacyHexVc)!;
-        Assert.True(map.VerifyProof(CredentialConfig.BaseUrl));
+        Assert.True(map.VerifyProof(new Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod.VerificationMethodResolver(CredentialConfig.BaseUrl, allowPrivateHosts: true)) /* local test resolver on loopback */);
     }
 
     [Fact]
@@ -88,7 +88,7 @@ public class GoInteropFixturesTests : IDisposable
                 ["type"] = new List<object> { "VerifiableCredential" }
             };
             map.AddECDSAProof(priv, vmId, "assertionMethod", CredentialConfig.BaseUrl);
-            Assert.True(map.VerifyProof(CredentialConfig.BaseUrl));
+            Assert.True(map.VerifyProof(new Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod.VerificationMethodResolver(CredentialConfig.BaseUrl, allowPrivateHosts: true)) /* local test resolver on loopback */);
             var proof = JsonMap.ParseRawToProof(map["proof"]);
             Assert.StartsWith("z", proof!.ProofValue);
         }

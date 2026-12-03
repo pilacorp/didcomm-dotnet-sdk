@@ -168,14 +168,6 @@ public sealed class StatusList
     private static string Base64UrlEncode(byte[] input) =>
         Convert.ToBase64String(input).Replace('+', '-').Replace('/', '_').TrimEnd('=');
 
-    private static byte[] Base64UrlDecode(string input)
-    {
-        var base64 = input.Replace('-', '+').Replace('/', '/');
-        switch (base64.Length % 4)
-        {
-            case 2: base64 += "=="; break;
-            case 3: base64 += "="; break;
-        }
-        return Convert.FromBase64String(base64);
-    }
+    /// <summary>Strict raw base64url (RFC 7515 section 2), shared with every other decoder.</summary>
+    private static byte[] Base64UrlDecode(string input) => global::Pila.CredentialSdk.DidComm.Credential.Common.Util.Util.Base64UrlDecode(input);
 }

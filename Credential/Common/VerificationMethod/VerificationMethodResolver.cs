@@ -20,7 +20,9 @@ public class VerificationMethodResolver : IDidDocumentResolver
     private readonly bool _allowPrivateHosts;
     private readonly HttpClient _httpClient;
 
-    public VerificationMethodResolver(string baseUrl, bool allowPrivateHosts = true)
+    /// <param name="allowPrivateHosts">Off by default: the SSRF guard refuses private, loopback and link-local
+    /// addresses, as Go does unconditionally. Pass true only for a resolver inside your own network.</param>
+    public VerificationMethodResolver(string baseUrl, bool allowPrivateHosts = false)
     {
         _baseUrl = baseUrl;
         _allowPrivateHosts = allowPrivateHosts;
@@ -284,16 +286,8 @@ public class VerificationMethodResolver : IDidDocumentResolver
     }
 
 
-    private static byte[] Base64UrlDecode(string input)
-    {
-        var base64 = input.Replace('-', '+').Replace('_', '/');
-        switch (base64.Length % 4)
-        {
-            case 2: base64 += "=="; break;
-            case 3: base64 += "="; break;
-        }
-        return Convert.FromBase64String(base64);
-    }
+    /// <summary>Strict raw base64url (RFC 7515 section 2), shared with every other decoder.</summary>
+    private static byte[] Base64UrlDecode(string input) => global::Pila.CredentialSdk.DidComm.Credential.Common.Util.Util.Base64UrlDecode(input);
 }
 
 /// <summary>
