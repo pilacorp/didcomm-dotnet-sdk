@@ -15,7 +15,7 @@ public static class SubDidKey
 
     public static DidKeyPair DeriveSubDidKey(string rootPrivateKeyHex, string subId)
     {
-        var root = Hex.ToBytes(rootPrivateKeyHex);
+        var root = Hex.Decode(rootPrivateKeyHex);
         if (root.Length != 32) throw new InvalidOperationException("subdid: root private key must be 32 bytes of hex");
         var rootScalar = new BcBigInt(1, root);
         var secpN = SecNamedCurves.GetByName("secp256k1").N;

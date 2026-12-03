@@ -8,6 +8,13 @@ public class KeyTests
     private const string SubIdS1 = "0b8e6f3c-5a1d-4c27-9f40-3e2a7d91c6b5";
 
     [Fact]
+    public void DeriveSubDidKey_RefusesOddLengthRootHex()
+    {
+        // Go's hex.DecodeString refuses an odd number of digits; it must not be left-padded into a valid key.
+        Assert.ThrowsAny<Exception>(() => SubDidKey.DeriveSubDidKey(new string('1', 63), SubIdS1));
+    }
+
+    [Fact]
     public void DeriveSubDidKey_KdfRows()
     {
         var r1 = string.Concat(Enumerable.Repeat("11", 32));
