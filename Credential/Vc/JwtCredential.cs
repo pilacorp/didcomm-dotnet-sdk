@@ -1,7 +1,10 @@
 using System.Text;
 using System.Text.Json;
+using Org.BouncyCastle.Asn1.Sec;
+using Org.BouncyCastle.Math;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
+using Pila.CredentialSdk.DidComm.Credential.Common.Jwt;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
@@ -16,12 +19,15 @@ public class JwtCredential : ICredential
     private string _signingInput; // JWT header.payload (base64 encoded)
     private Dictionary<string, object> _payloadData; // Parsed payload as CredentialData
     private string _signature; // JWT signature (if signed)
+    private readonly VerificationMethodKeyKind _kind; // key kind the header names; Unknown for a parsed credential
 
-    private JwtCredential(string signingInput, Dictionary<string, object> payloadData, string signature = "")
+    private JwtCredential(string signingInput, Dictionary<string, object> payloadData, string signature = "",
+        VerificationMethodKeyKind kind = VerificationMethodKeyKind.Unknown)
     {
         _signingInput = signingInput;
         _payloadData = payloadData;
         _signature = signature;
+        _kind = kind;
     }
 
     /// <summary>
@@ -71,12 +77,33 @@ public class JwtCredential : ICredential
             payload[claim.Key] = claim.Value;
         }
 
-        // Build header
+        // Resolve the issuer's assertionMethod VM so alg reflects the key it holds
+        // and a kid that is absent or ungranted is caught here (Go jwt_credential.go).
+        var resolver = options.Resolver;
+        if (resolver == null)
+        {
+            if (options.IsOffline)
+            {
+                throw new InvalidOperationException(
+                    "offline signing requires an injected resolver (use WithResolver)");
+            }
+            resolver = new VerificationMethodResolver(options.DidBaseUrl);
+        }
+        var signingVm = ResolveSigningVm.Resolve(vcc.Issuer, "assertionMethod", options.VerificationMethodKey, resolver);
+        var kind = VerificationMethodKeyKindExtensions.FromEntry(signingVm.Vm);
+        var alg = kind switch
+        {
+            VerificationMethodKeyKind.P256 => JwtVerifier.AlgES256,
+            VerificationMethodKeyKind.Secp256k1 => JwtVerifier.AlgES256K,
+            _ => throw new NotSupportedException(
+                $"verification method '{signingVm.Url}' has an unsupported key type for JWT")
+        };
+
         var header = new Dictionary<string, object>
         {
             ["typ"] = "JWT",
-            ["alg"] = "ES256K",
-            ["kid"] = $"{vcc.Issuer}#{options.VerificationMethodKey}"
+            ["alg"] = alg,
+            ["kid"] = signingVm.Url
         };
 
         // Encode header and payload
@@ -95,7 +122,7 @@ public class JwtCredential : ICredential
         // Create signing input (header.payload)
         var signingInput = $"{headerEncoded}.{payloadEncoded}";
 
-        var credential = new JwtCredential(signingInput, credentialData);
+        var credential = new JwtCredential(signingInput, credentialData, "", kind);
         
         // Execute options if needed
         credential.ExecuteOptions(opts);
@@ -172,16 +199,38 @@ public class JwtCredential : ICredential
     /// <summary>
     /// Adds a proof (signature) to the JWT credential.
     /// </summary>
+    /// <remarks>
+    /// Signs with the key kind of the verification method <see cref="NewJwtCredential"/>
+    /// resolved: 64-byte low-S r||s, ES256 (P-256) or ES256K (secp256k1).
+    /// </remarks>
     public void AddProof(string privateKeyHex, params CredentialOpt[] opts)
     {
-        // Hash the signing input
-        var hashMessage = Canonicalizer.ComputeDigest(Encoding.UTF8.GetBytes(_signingInput));
+        var digest = Canonicalizer.ComputeDigest(Encoding.UTF8.GetBytes(_signingInput));
+        var signature = _kind switch
+        {
+            VerificationMethodKeyKind.P256 => P256Signer.Sign(digest, privateKeyHex),
+            VerificationMethodKeyKind.Secp256k1 => EcdsaSigner.Sign(digest, privateKeyHex)[..64],
+            _ => throw new InvalidOperationException(
+                "signing key kind is unknown; build the credential with NewJwtCredential")
+        };
+        _signature = Util.Base64UrlEncode(NormalizeLowS(signature, _kind));
+    }
 
-        // Sign the existing signing input
-        var signature = EcdsaSigner.Sign(hashMessage, privateKeyHex);
-
-        // Update signature
-        _signature = Util.Base64UrlEncode(signature);
+    // Go signers emit low-S (go-ethereum crypto.Sign; signer.NormalizeLowS for
+    // P-256); BouncyCastle does not, so s > n/2 is replaced by n - s.
+    private static byte[] NormalizeLowS(byte[] rs, VerificationMethodKeyKind kind)
+    {
+        var n = SecNamedCurves.GetByName(kind == VerificationMethodKeyKind.P256 ? "secp256r1" : "secp256k1").N;
+        var s = new BigInteger(1, rs, 32, 32);
+        if (s.CompareTo(n.ShiftRight(1)) <= 0)
+        {
+            return rs;
+        }
+        var low = n.Subtract(s).ToByteArrayUnsigned();
+        var result = new byte[64];
+        Array.Copy(rs, result, 32);
+        Array.Copy(low, 0, result, 64 - low.Length, low.Length);
+        return result;
     }
 
     /// <summary>
@@ -190,6 +239,11 @@ public class JwtCredential : ICredential
     public byte[] GetSigningInput()
     {
         return Encoding.UTF8.GetBytes(_signingInput);
+    }
+
+    public byte[] CreateProofSigning(byte[] docHash, Proof proof)
+    {
+        throw new NotSupportedException("createProofSigning applies to JSON-LD credentials only");
     }
 
     /// <summary>
@@ -207,8 +261,14 @@ public class JwtCredential : ICredential
             throw new ArgumentException("Proof signature cannot be empty");
         }
 
-        // Use the provided signature directly (base64url encoded)
-        _signature = Util.Base64UrlEncode(proof.Signature);
+        // JWS carries 64-byte r||s; a trailing recovery id is trimmed (Go SigningKey.Accept).
+        var signature = proof.Signature.Length == 65 ? proof.Signature[..64] : proof.Signature;
+        if (signature.Length != 64)
+        {
+            throw new ArgumentException(
+                $"signature must be 64-byte r||s (65 with a trailing recovery id is trimmed), got {signature.Length} bytes");
+        }
+        _signature = Util.Base64UrlEncode(signature);
     }
 
     /// <summary>
@@ -275,75 +335,45 @@ public class JwtCredential : ICredential
 
         if (options.IsVerifyProof)
         {
-            VerifyProof(options.DidBaseUrl);
+            VerifyProof(options);
         }
     }
 
     /// <summary>
-    /// Verifies the JWT proof.
+    /// Verifies the JWT proof, binding the signing key to the signer the payload
+    /// names (issuer for a VC). Resolution goes through an injected resolver when
+    /// supplied; otherwise through HTTP, unless offline mode forbids the network.
     /// </summary>
-    private void VerifyProof(string didBaseUrl)
+    private void VerifyProof(CredentialOptions options)
     {
         if (string.IsNullOrEmpty(_signature))
         {
             throw new InvalidOperationException("JWT signature is missing");
         }
 
-        // Split signing input to get header and payload
         var parts = _signingInput.Split('.');
         if (parts.Length != 2)
         {
             throw new InvalidOperationException("Invalid JWT signing input format");
         }
 
-        var headerEncoded = parts[0];
-        var payloadEncoded = parts[1];
+        var resolver = ResolveResolver(options);
+        var token = $"{_signingInput}.{_signature}";
+        JwtVerifier.Verify(token, resolver);
+    }
 
-        // Decode header to get kid
-        var headerBytes = Util.Base64UrlDecode(headerEncoded);
-        var headerJson = Encoding.UTF8.GetString(headerBytes);
-        var header = JsonSerializer.Deserialize<Dictionary<string, object>>(headerJson);
-
-        if (header == null || !header.TryGetValue("kid", out var kidObj) || kidObj == null)
+    private static IDidDocumentResolver ResolveResolver(CredentialOptions options)
+    {
+        if (options.Resolver != null)
         {
-            throw new InvalidOperationException("JWT header missing 'kid' (key ID)");
+            return options.Resolver;
         }
-
-        var kid = kidObj.ToString();
-        if (string.IsNullOrEmpty(kid))
+        if (options.IsOffline)
         {
-            throw new InvalidOperationException("JWT header 'kid' is empty");
+            throw new InvalidOperationException(
+                "offline verification requires an injected resolver (use CredentialOpts.WithResolver)");
         }
-
-        // Extract DID from kid (format: {DID}#{keyId})
-        var kidParts = kid.Split('#');
-        if (kidParts.Length == 0 || string.IsNullOrEmpty(kidParts[0]))
-        {
-            throw new InvalidOperationException($"Invalid kid format: {kid}");
-        }
-
-        var did = kidParts[0];
-
-        // Resolve public key from DID
-        var resolver = new VerificationMethodResolver(didBaseUrl);
-        var publicKeyHex = resolver.GetDefaultPublicKeyAsync(did).GetAwaiter().GetResult();
-
-        // Decode signature from base64url to bytes
-        var signatureBytes = Util.Base64UrlDecode(_signature);
-
-        // Convert signature to hex (JWT uses 64-byte r,s format)
-        var signatureHex = Convert.ToHexString(signatureBytes).ToLowerInvariant();
-
-        // Verify signature
-        // The message to verify is the signing input (header.payload)
-        var messageBytes = Encoding.UTF8.GetBytes(_signingInput);
-        var hashMessage = Canonicalizer.ComputeDigest(messageBytes);
-        var isValid = EcdsaVerifier.VerifySignature(publicKeyHex, signatureHex, hashMessage);
-
-        if (!isValid)
-        {
-            throw new InvalidOperationException("JWT signature verification failed");
-        }
+        return new VerificationMethodResolver(options.DidBaseUrl);
     }
 }
 

@@ -192,17 +192,33 @@ public static class Util
     }
 
     /// <summary>
-    /// Decodes base64url string to bytes.
+    /// Decodes unpadded base64url strictly, like Go jose.DecodeSegment
+    /// (base64.RawURLEncoding.Strict() plus no line breaks): only [A-Za-z0-9-_],
+    /// no '=', no whitespace, and the unused trailing bits must be zero, so each
+    /// byte string has exactly one accepted spelling. Throws <see cref="FormatException"/>.
     /// </summary>
     public static byte[] Base64UrlDecode(string input)
     {
+        foreach (var c in input)
+        {
+            if (c is not ((>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or '_'))
+            {
+                throw new FormatException($"invalid base64url character '{c}'");
+            }
+        }
         var base64 = input.Replace('-', '+').Replace('_', '/');
         switch (base64.Length % 4)
         {
+            case 1: throw new FormatException("invalid base64url length");
             case 2: base64 += "=="; break;
             case 3: base64 += "="; break;
         }
-        return Convert.FromBase64String(base64);
+        var bytes = Convert.FromBase64String(base64);
+        if (Base64UrlEncode(bytes) != input)
+        {
+            throw new FormatException("non-canonical base64url: trailing bits are not zero");
+        }
+        return bytes;
     }
 
     /// <summary>

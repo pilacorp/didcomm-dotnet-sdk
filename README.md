@@ -1,7 +1,7 @@
 # Pila Credential SDK - DIDComm .NET
 
-[![.NET](https://img.shields.io/badge/.NET-9.0-blue.svg)](https://dotnet.microsoft.com/download)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![.NET](https://img.shields.io/badge/.NET-8.0-blue.svg)](https://dotnet.microsoft.com/download)
+![License](https://img.shields.io/badge/License-MIT-green.svg)
 [![NuGet](https://img.shields.io/nuget/v/Pila.CredentialSdk.DidComm.svg)](https://www.nuget.org/packages/Pila.CredentialSdk.DidComm)
 
 Thư viện .NET để mã hóa và giải mã DIDComm messages với tương thích hoàn toàn với Go implementation.
@@ -11,13 +11,13 @@ Thư viện .NET để mã hóa và giải mã DIDComm messages với tương th
 - **ECDH Key Agreement** - secp256k1 curve với BouncyCastle
 - **AES-GCM Encryption** - 256-bit key với 16-byte authentication tag
 - **JWE Support** - JSON Web Encryption format đầy đủ
-- **VP Signature Verification** - Verify Verifiable Presentation signatures
+- **Verifiable Credentials / Presentations** - Tạo và verify VC/VP (JSON-LD, JWT) qua `JsonCredential` / `JsonPresentation`
 - **DIDComm Compatible** - Tương thích 100% với Go implementation
 - **Cross-platform** - Windows, macOS, Linux
 
 ## Yêu cầu hệ thống
 
-- .NET 9.0+ (hoặc .NET 8.0+)
+- .NET 8.0+
 - Windows, macOS, hoặc Linux
 
 ## Cài đặt
@@ -42,7 +42,9 @@ dotnet build
 ### ECDH Key Agreement
 
 ```csharp
+using System.Text;
 using Pila.CredentialSdk.DidComm;
+using Pila.CredentialSdk.DidComm.Credential.Vp;
 
 // Khóa công khai của người gửi
 var senderPublicKey = "038c551307177dd8c2f54612f08c7c040073ebb0154bb61bcd4d02f376d4ce93b2";
@@ -70,52 +72,36 @@ var jweString = @"{
 var decrypted = Decryptor.DecryptJwe(jweString, sharedKey);
 Console.WriteLine($"Decrypted: {decrypted}");
 
-// Verify VP signature (auto-detect proof type)
-var isValid = Verifier.VerifyVPSignature(decrypted, senderPublicKey);
-Console.WriteLine($"VP signature valid: {isValid}");
+// Verify VP: proof của VP và proof của từng VC nhúng, khóa lấy từ DID document của issuer/holder.
+// Verify ném InvalidOperationException khi proof không hợp lệ.
+var vp = JsonPresentation.ParseJsonPresentation(Encoding.UTF8.GetBytes(decrypted));
+vp.Verify(PresentationOpts.WithVCValidation());
 ```
 
 ## Chạy Example
 
+Example là project console riêng (`Example/Example.csproj`) tham chiếu thư viện; khóa được sinh lúc chạy.
+
 ```bash
 cd didcomm-dotnet-sdk
-dotnet run
+dotnet run --project Example/Example.csproj
 ```
 
 ## Example Output
 
 ```
-Shared key generated: E74AEAAF9AB71F38820C0882EDBB1F013C17328A685F79130C78352A2143635B
-Decrypted message: {
-  "@context" : [ "https://www.w3.org/2018/credentials/v1" ],
-  "type" : [ "VerifiablePresentation" ],
-  "verifiableCredential" : [
-    {
-      "credentialSubject" : {
-        "citizenIdentify" : "035187003000",
-        "phoneNumber" : "0972000331",
-        "result" : "matched",
-        "issuedBy" : "Viettel"
-      }
-    }
-  ]
+JWE: {
+  "protected": "...",
+  "iv": "...",
+  "ciphertext": "...",
+  "tag": "..."
 }
-Verifying proof type: EcdsaSecp256k1Signature2019
-VP signature valid: True
-Verifying proof type: DataIntegrityProof
-Verifying DataIntegrityProof with key: 02b35b11...
-ProofValue: b290788284d6c527...
-Cryptosuite: ecdsa-rdfc-2019
-Public key length: 33 bytes
-Signature length: 65 bytes
-Removed recovery ID from signature
-DataIntegrityProof signature format validated
-VC signature valid: True
+Decrypted: {"type":"VerifiablePresentation"}
 ```
 
 ## Ví dụ xử lý Verifiable Credential
 
-Đoạn mã dưới đây minh họa cùng luồng với `TestCredential.cs`: parse VC dạng JSON, parse VC dạng JWT, và tạo VC JSON/JWT rồi ký bằng khóa riêng, xem chi tiết tại [TestCredential.cs](TestCredential.cs). (Schema validation hiện **chưa được triển khai**; bật `WithSchemaValidation` sẽ trả lỗi `NotImplementedException`.)
+Đoạn mã dưới đây minh họa: parse VC dạng JSON, parse VC dạng JWT, và tạo VC JSON/JWT rồi ký bằng khóa riêng. (Schema validation hiện **chưa được triển khai**; bật `WithSchemaValidation` sẽ trả lỗi `NotImplementedException`.)
 
 ```csharp
 using System.Text;
@@ -206,38 +192,27 @@ Giải mã JWE string thành plaintext sử dụng AES-GCM.
 var decrypted = Decryptor.DecryptJwe(jweString, sharedKey);
 ```
 
-### Verifier.VerifyProof(json, publicKeyHex)
+### JsonPresentation.Verify / JsonCredential.Verify
 
-Generic proof verification function cho VP và VC.
+Verify proof của VP/VC (JSON-LD). Khóa không do caller truyền vào: nó được lấy từ `verificationMethod` của proof trong DID document của issuer/holder, nên một proof không thể "tự chứng minh" bằng khóa tùy ý. Ném `InvalidOperationException` khi proof không hợp lệ.
 
-**Parameters:**
+**Options thường dùng:**
 
-- `json` (string): VP/VC JSON string
-- `publicKeyHex` (string): Public key (hex string)
-
-**Returns:** `bool` - True nếu signature valid
-
-**Supported Proof Types:**
-
-- **EcdsaSecp256k1Signature2019**: JWS-based proof với ES256K algorithm
-- **DataIntegrityProof**: RDFC-2019 proof với ecdsa-rdfc-2019 cryptosuite
+- `PresentationOpts.WithVCValidation()` - verify thêm từng VC nhúng trong VP
+- `PresentationOpts.WithResolver(resolver)` / `CredentialOpts.WithResolver(resolver)` - dùng `IDidDocumentResolver` của bạn (không gọi mạng)
+- `PresentationOpts.WithExpectedChallenge(challenge)` / `WithExpectedDomain(domain)` - chống replay
 
 **Example:**
 
 ```csharp
-// Verify VP signature
-var vpIsValid = Verifier.VerifyProof(decrypted, senderPublicKey);
+// Verify VP và các VC nhúng
+var vp = JsonPresentation.ParseJsonPresentation(Encoding.UTF8.GetBytes(decrypted));
+vp.Verify(PresentationOpts.WithVCValidation());
 
-// Verify VC signature
-var vcIsValid = Verifier.VerifyProof(vcJson, issuerPublicKey);
+// Verify một VC
+var vc = JsonCredential.ParseJsonCredential(Encoding.UTF8.GetBytes(vcJson));
+vc.Verify();
 ```
-
-## VP Signature Verification Workflow
-
-### Supported Proof Types
-
-- **EcdsaSecp256k1Signature2019**: JWS-based proof với ES256K algorithm
-- **DataIntegrityProof**: RDFC-2019 proof với ecdsa-rdfc-2019 cryptosuite
 
 ### Complete DIDComm Flow
 
@@ -248,83 +223,29 @@ var sharedKey = Ecdh.GetFromKeys(senderPublicKey, receiverPrivateKey);
 // 2. Decrypt JWE message
 var decrypted = Decryptor.DecryptJwe(jweString, sharedKey);
 
-// 3. Verify VP signature
-var isValid = Verifier.VerifyVPSignature(decrypted, senderPublicKey);
-
-if (isValid)
-{
-    Console.WriteLine("VP signature is valid - message is authentic");
-    // Process the verified VP
-}
-else
-{
-    Console.WriteLine("VP signature is invalid - message may be tampered");
-}
+// 3. Verify VP (throws if any proof is invalid)
+var vp = JsonPresentation.ParseJsonPresentation(Encoding.UTF8.GetBytes(decrypted));
+vp.Verify(PresentationOpts.WithVCValidation());
+// Process the verified VP
 ```
-
-### Security Features
-
-- **Cryptographic Integrity**: VP signatures ensure message authenticity
-- **Non-repudiation**: Sender cannot deny sending the message
-- **Tamper Detection**: Any modification to VP content invalidates signature
-- **Key Validation**: Verifies sender's public key matches signature
-- **Standards Compliance**: Follows W3C Verifiable Credentials standards
-
-### Supported Algorithms
-
-| Algorithm  | Curve     | Key Size | Security Level |
-| ---------- | --------- | -------- | -------------- |
-| **ES256K** | secp256k1 | 256-bit  | High           |
-| **ECDSA**  | secp256k1 | 256-bit  | High           |
 
 ## Implementation Details
 
-| Component              | Technology               | Details                                                      |
-| ---------------------- | ------------------------ | ------------------------------------------------------------ |
-| **ECDH**               | BouncyCastle + secp256k1 | Key agreement với secp256k1 curve                            |
-| **Encryption**         | AES-GCM                  | 256-bit key với 16-byte authentication tag                   |
-| **Format**             | JWE                      | JSON Web Encryption standard                                 |
-| **Proof Verification** | BouncyCastle + secp256k1 | Generic verification cho VP/VC với real signature validation |
-| **Proof Types**        | Auto-detect support      | EcdsaSecp256k1Signature2019, DataIntegrityProof              |
-| **Key Processing**     | Flexible key handling    | Support 33/65 byte keys, signature format validation         |
-| **Compatibility**      | Go Implementation        | 100% tương thích với Go version                              |
-
-## Key Processing
-
-### Supported Key Formats
-
-| Key Type         | Length     | Format         | Description                              |
-| ---------------- | ---------- | -------------- | ---------------------------------------- |
-| **Compressed**   | 33 bytes   | `02/03` prefix | Standard secp256k1 compressed public key |
-| **Uncompressed** | 65 bytes   | `04` prefix    | Full secp256k1 public key                |
-| **Short Key**    | < 33 bytes | Auto-padded    | Automatically padded to 33 bytes         |
-
-### Signature Processing
-
-| Signature Type    | Length   | Processing        | Description                      |
-| ----------------- | -------- | ----------------- | -------------------------------- |
-| **Standard**      | 64 bytes | Direct use        | Standard ECDSA signature (r, s)  |
-| **With Recovery** | 65 bytes | Remove first byte | ECDSA signature with recovery ID |
-
-### Example Key Processing
-
-```csharp
-// Compressed key (33 bytes)
-var key1 = "02b35b116329ad5ce292030a63deac8a75428d0029325500aac957bfdb63273746";
-
-// Short key (auto-padded)
-var key2 = "02e71963787f8d5e328cd12b7a78b0d26062e1f31e"; // 21 bytes → padded to 33 bytes
-
-// Signature with recovery ID
-var signature = "b290788284d6c527056d436c27289c5509786d6192eff3a7fad221d52a31d1ab314b83b13775e38a4591c979eb07f5ee105a3c6701fb7b3386350f6307db077801";
-// 65 bytes → remove first byte → 64 bytes
-```
+| Component              | Technology               | Details                                                     |
+| ---------------------- | ------------------------ | ----------------------------------------------------------- |
+| **ECDH**               | BouncyCastle + secp256k1 | Key agreement với secp256k1 curve                           |
+| **Encryption**         | AES-GCM                  | 256-bit key với 16-byte authentication tag                  |
+| **Format**             | JWE                      | JSON Web Encryption standard                                |
+| **Proof Verification** | JsonCredential / JsonPresentation | Khóa lấy từ DID document qua `verificationMethod`  |
+| **JSON-LD contexts**   | Embedded resources       | Các W3C context được nhúng trong assembly, không đọc từ đĩa |
+| **Compatibility**      | Go Implementation        | Tương thích với go-credential-sdk                           |
 
 ## Dependencies
 
-- **.NET 9.0+** (hoặc .NET 8.0+)
+- **.NET 8.0+**
 - **BouncyCastle.Cryptography** (2.6.2) - ECDH và cryptographic operations
-- **Newtonsoft.Json** (13.0.3) - JSON parsing
+- **Newtonsoft.Json** (13.0.4) - JSON parsing
+- **dotNetRdf** (3.4.1) - JSON-LD / RDF canonicalization
 - **System.Security.Cryptography.Algorithms** (4.3.1) - AES-GCM support
 
 ## Performance & Best Practices
@@ -335,8 +256,6 @@ var signature = "b290788284d6c527056d436c27289c5509786d6192eff3a7fad221d52a31d1a
 | ------------------------- | ------------ | ------------ |
 | ECDH Key Agreement        | ~2ms         | ~1KB         |
 | AES-GCM Decryption        | ~1ms         | ~2KB         |
-| VP Signature Verification | ~3ms         | ~1KB         |
-| **Total DIDComm Flow**    | **~6ms**     | **~4KB**     |
 
 ### Best Practices
 
@@ -350,12 +269,15 @@ var decrypted2 = Decryptor.DecryptJwe(jwe2, sharedKey);
 if (string.IsNullOrEmpty(senderPublicKey) || senderPublicKey.Length != 66)
     throw new ArgumentException("Invalid sender public key");
 
-// Good: Handle verification results properly
-var isValid = Verifier.VerifyVPSignature(decrypted, senderPublicKey);
-if (!isValid)
+// Good: Handle verification failures properly
+try
+{
+    JsonPresentation.ParseJsonPresentation(Encoding.UTF8.GetBytes(decrypted)).Verify(PresentationOpts.WithVCValidation());
+}
+catch (InvalidOperationException)
 {
     // Log security event
-    Console.WriteLine("Security Alert: Invalid VP signature");
+    Console.WriteLine("Security Alert: Invalid VP proof");
     return;
 }
 ```
@@ -376,8 +298,7 @@ if (!isValid)
 | ------------------------------------------------ | ------------------ | ----------------------------------- |
 | `ECDH key derivation failed`                     | Invalid key format | Ensure keys are valid hex strings   |
 | `Decryption failed: authentication tag mismatch` | Wrong shared key   | Verify ECDH key agreement           |
-| `VP signature valid: False`                      | Invalid signature  | Check sender public key             |
-| `No proof found in VP`                           | Missing proof      | Ensure VP has valid proof structure |
+| `invalid proof` / `Proof verification failed`    | Invalid proof      | Check the VP/VC and the signer's DID document |
 
 ### Troubleshooting
 
@@ -386,13 +307,7 @@ try
 {
     var sharedKey = Ecdh.GetFromKeys(senderPublicKey, receiverPrivateKey);
     var decrypted = Decryptor.DecryptJwe(jweString, sharedKey);
-    var isValid = Verifier.VerifyVPSignature(decrypted, senderPublicKey);
-
-    if (!isValid)
-    {
-        Console.WriteLine("Signature verification failed");
-        Console.WriteLine("Check: 1) Sender public key 2) VP integrity 3) Signature format");
-    }
+    JsonPresentation.ParseJsonPresentation(Encoding.UTF8.GetBytes(decrypted)).Verify(PresentationOpts.WithVCValidation());
 }
 catch (Exception ex)
 {
@@ -410,7 +325,7 @@ catch (Exception ex)
 
 ## License
 
-MIT License - xem [LICENSE](LICENSE) file để biết thêm chi tiết.
+MIT License.
 
 ## Links
 

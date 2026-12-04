@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using Newtonsoft.Json.Linq;
+using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vc;
@@ -233,7 +235,8 @@ internal static class CredentialHelper
     /// Standardizes a dictionary into JSON-LD compatible format.
     /// Recursively processes all nested values.
     /// </summary>
-    public static Dictionary<string, object?> StandardizeToJsonLd(Dictionary<string, object?> input)
+    public static Dictionary<string, object?> StandardizeToJsonLd(Dictionary<string, object?> input,
+        bool legacyStringScalars = false)
     {
         if (input == null)
             throw new ArgumentNullException(nameof(input));
@@ -242,7 +245,7 @@ internal static class CredentialHelper
 
         foreach (var kvp in input)
         {
-            result[kvp.Key] = ConvertToJsonLdCompatible(kvp.Value);
+            result[kvp.Key] = ConvertToJsonLdCompatible(kvp.Value, legacyStringScalars);
         }
 
         return result;
@@ -255,7 +258,7 @@ internal static class CredentialHelper
     /// Any JsonElement is expanded to CLR types before recursion.
     /// If an exception occurs, the original value is returned unchanged.
     /// </summary>
-    public static object? ConvertToJsonLdCompatible(object? value)
+    public static object? ConvertToJsonLdCompatible(object? value, bool legacyStringScalars = false)
     {
         if (value is JsonElement je)
         {
@@ -272,7 +275,7 @@ internal static class CredentialHelper
                 {
                     var result = new Dictionary<string, object?>(dict.Count);
                     foreach (var kv in dict)
-                        result[kv.Key] = ConvertToJsonLdCompatible(kv.Value);
+                        result[kv.Key] = ConvertToJsonLdCompatible(kv.Value, legacyStringScalars);
                     return result;
                 }
 
@@ -281,16 +284,83 @@ internal static class CredentialHelper
                 {
                     var result = new List<object?>(list.Count);
                     foreach (var item in list)
-                        result.Add(ConvertToJsonLdCompatible(item));
+                        result.Add(ConvertToJsonLdCompatible(item, legacyStringScalars));
                     return result;
                 }
 
             case null:
                 return null;
 
+            // Preserve JSON scalars as their native CLR types so the JSON-LD
+            // processor keeps their datatype (a number canonicalizes to
+            // "n"^^xsd:integer / xsd:double, a bool to xsd:boolean). Stringifying
+            // them produced plain string literals and broke byte-level
+            // canonicalization parity with the Go/TS SDKs for numeric claims.
+            //
+            // legacyStringScalars reproduces that older, string-typed behaviour.
+            // It is used ONLY to verify legacy hex proofs (SDK <= v1.7.0), whose
+            // signatures were made over the string-typed canonical form — the
+            // same split Go keeps between processor.Canonicalize (modern) and
+            // processor.CanonicalizeDocument (legacy hex). Like Go's
+            // convertToJSONLDCompatible these are explicit value objects, so a
+            // term's @type coercion does not apply to them.
+            case bool b:
+                return legacyStringScalars ? LegacyValue(b ? "true" : "false", "boolean") : value;
+
+            case sbyte:
+            case byte:
+            case short:
+            case ushort:
+            case int:
+            case uint:
+            case long:
+            case ulong:
+            case float:
+            case double:
+            case decimal:
+                // Go reads every JSON number into float64 and writes it with %v.
+                return legacyStringScalars ? LegacyValue(GoFormatFloat(SdJsonLd.ToFloat64(value)), "string") : value;
+
             default:
-                return value?.ToString();
+                // Non-JSON CLR values (List<string>, string[], JToken, DateTime, ...) canonicalize as their JSON.
+                var element = value is JToken token
+                    ? JsonSerializer.Deserialize<JsonElement>(token.ToString(Newtonsoft.Json.Formatting.None))
+                    : JsonSerializer.SerializeToElement(value);
+                return ConvertToJsonLdCompatible(element, legacyStringScalars);
         }
+    }
+
+    private static Dictionary<string, object?> LegacyValue(string lexical, string xsdType) =>
+        new() { ["@value"] = lexical, ["@type"] = "http://www.w3.org/2001/XMLSchema#" + xsdType };
+
+    /// <summary>
+    /// Go fmt %v of a float64 (strconv 'g', shortest digits): exponent form when the decimal exponent is
+    /// below -4 or at least 6, with a sign and two or more exponent digits ("1.7e+09", "1e-05", "0.5").
+    /// </summary>
+    internal static string GoFormatFloat(double v)
+    {
+        var r = v.ToString("R", CultureInfo.InvariantCulture); // shortest round-trip digits
+        var negative = r[0] == '-';
+        if (negative) r = r[1..];
+        var e = r.IndexOf('E');
+        var mantissa = e < 0 ? r : r[..e];
+        var dot = mantissa.IndexOf('.');
+        var digits = mantissa.Replace(".", "");
+        // Position of the decimal point within digits.
+        var dp = (dot < 0 ? mantissa.Length : dot) + (e < 0 ? 0 : int.Parse(r[(e + 1)..], CultureInfo.InvariantCulture));
+        var trimmed = digits.TrimStart('0');
+        dp -= digits.Length - trimmed.Length;
+        digits = trimmed.TrimEnd('0');
+
+        string s;
+        var exp = dp - 1;
+        if (digits.Length == 0) s = "0";
+        else if (exp < -4 || exp >= 6)
+            s = digits[..1] + (digits.Length > 1 ? "." + digits[1..] : "") + (exp < 0 ? "e-" : "e+") + Math.Abs(exp).ToString("00", CultureInfo.InvariantCulture);
+        else if (dp <= 0) s = "0." + new string('0', -dp) + digits;
+        else if (dp >= digits.Length) s = digits + new string('0', dp - digits.Length);
+        else s = digits[..dp] + "." + digits[dp..];
+        return negative ? "-" + s : s;
     }
 
     private static object? FromJsonElement(JsonElement je)
@@ -384,17 +454,17 @@ internal static class CredentialHelper
     {
         if (c.TryGetValue("validFrom", out var validFromObj) && validFromObj is string validFromStr)
         {
-            if (DateTime.TryParse(validFromStr, out var validFrom))
+            if (Common.Util.Rfc3339.TryParse(validFromStr, out var validFrom))
             {
-                contents.ValidFrom = validFrom.ToUniversalTime();
+                contents.ValidFrom = validFrom.UtcDateTime;
             }
         }
 
         if (c.TryGetValue("validUntil", out var validUntilObj) && validUntilObj is string validUntilStr)
         {
-            if (DateTime.TryParse(validUntilStr, out var validUntil))
+            if (Common.Util.Rfc3339.TryParse(validUntilStr, out var validUntil))
             {
-                contents.ValidUntil = validUntil.ToUniversalTime();
+                contents.ValidUntil = validUntil.UtcDateTime;
             }
         }
     }
