@@ -24,6 +24,20 @@ public static class EcdsaRawVerifier
         return signer.VerifySignature(digest32, r, s);
     }
 
+    /// <summary>
+    /// Go <c>VerifyECDSA</c> (ecdsa-sd-2023 issuer base signature): P-256 keys give 64 bytes R||S; as a documented
+    /// non-standard extension a secp256k1 issuer whose go-ethereum signature is 65 bytes (R||S||V) is accepted
+    /// too, the recovery byte being dropped before verifying. <see cref="Verify"/> stays exact.
+    /// </summary>
+    public static bool VerifySd(ECPublicKeyParameters publicKey, byte[] digest32, byte[] signature)
+    {
+        if (signature.Length == 65)
+        {
+            signature = signature[..64];
+        }
+        return Verify(publicKey, digest32, signature);
+    }
+
     public static ECPublicKeyParameters PublicKeyFromHex(string publicKeyHex, string curveName)
     {
         var pubBytes = Convert.FromHexString(

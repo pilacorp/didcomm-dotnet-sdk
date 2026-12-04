@@ -229,7 +229,7 @@ public static class EcdsaSd
 
         var proofHash = HashProofConfig(proofConfig);
         var signData = Concat(proofHash, bp.PublicKey, mandatoryHash);
-        if (!EcdsaRawVerifier.Verify(issuerPub, Sha256(signData), bp.BaseSignature))
+        if (!EcdsaRawVerifier.VerifySd(issuerPub, Sha256(signData), bp.BaseSignature))
         {
             throw new InvalidOperationException("ecdsasd: issuer base signature invalid");
         }
@@ -276,7 +276,7 @@ public static class EcdsaSd
         var mandatoryHash = Sha256(Encoding.UTF8.GetBytes(string.Concat(mandatory)));
 
         var signData = Concat(proofHash, dp.PublicKey, mandatoryHash);
-        if (!EcdsaRawVerifier.Verify(issuerPub, Sha256(signData), dp.BaseSignature))
+        if (!EcdsaRawVerifier.VerifySd(issuerPub, Sha256(signData), dp.BaseSignature))
         {
             throw new InvalidOperationException("ecdsasd: issuer base signature invalid");
         }
