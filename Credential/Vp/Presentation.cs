@@ -82,6 +82,12 @@ public class PresentationOptions
     public string ExpectedChallenge { get; set; } = string.Empty;
     public string ExpectedDomain { get; set; } = string.Empty;
     public bool RequireAudience { get; set; } = false;
+
+    /// <summary>Refuse a presentation outside validFrom/validUntil (and a JWT outside nbf/exp).</summary>
+    public bool IsCheckExpiration { get; set; } = false;
+
+    /// <summary>Clock skew tolerated by the time checks.</summary>
+    public TimeSpan Leeway { get; set; } = TimeSpan.Zero;
 }
 
 /// <summary>Helper functions for creating presentation options.</summary>
@@ -112,6 +118,10 @@ public static class PresentationOpts
     public static PresentationOpt WithResolver(IDidDocumentResolver resolver) => (o) => o.Resolver = resolver;
 
     public static PresentationOpt WithOffline() => (o) => o.IsOffline = true;
+
+    public static PresentationOpt WithCheckExpiration() => (o) => o.IsCheckExpiration = true;
+
+    public static PresentationOpt WithLeeway(TimeSpan leeway) => (o) => o.Leeway = leeway > TimeSpan.Zero ? leeway : TimeSpan.Zero;
 
     public static PresentationOpt WithProofVerificationMethod(string vm) => (o) => o.ProofVerificationMethod = vm;
 
@@ -173,7 +183,7 @@ public static class Presentation
     {
         var result = new PresentationOpt[opts.Length + 1];
         Array.Copy(opts, result, opts.Length);
-        result[^1] = (o) => o.IsVerifyProof = false;
+        result[^1] = (o) => { o.IsVerifyProof = false; o.IsCheckExpiration = false; };
         return result;
     }
 

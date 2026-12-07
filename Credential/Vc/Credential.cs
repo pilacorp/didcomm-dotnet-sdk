@@ -86,6 +86,21 @@ public class CredentialContents
     /// Credential schemas
     /// </summary>
     public List<Schema> Schemas { get; set; } = new();
+
+    /// <summary>
+    /// Terms of use policies (Go CredentialContents.TermsOfUse).
+    /// </summary>
+    public List<TermsOfUse> TermsOfUse { get; set; } = new();
+}
+
+/// <summary>
+/// A termsOfUse entry as per W3C Verifiable Credentials; <see cref="Type"/> is required.
+/// </summary>
+public class TermsOfUse
+{
+    public string Id { get; set; } = string.Empty;
+
+    public string Type { get; set; } = string.Empty;
 }
 
 /// <summary>
@@ -231,6 +246,15 @@ public class CredentialOptions
     /// Safe-by-default guard against network resolution driven by credential input.
     /// </summary>
     public bool IsOffline { get; set; } = false;
+
+    /// <summary>Refuse a credential outside validFrom/validUntil (and a JWT outside nbf/exp).</summary>
+    public bool IsCheckExpiration { get; set; } = false;
+
+    /// <summary>Clock skew tolerated by every time check; turns no check on by itself.</summary>
+    public TimeSpan Leeway { get; set; } = TimeSpan.Zero;
+
+    /// <summary>Allows signing a JWT that already carries a signature (it changes the credential's hash).</summary>
+    public bool ReplaceProof { get; set; } = false;
 }
 
 /// <summary>
@@ -261,6 +285,16 @@ public static class CredentialOpts
     {
         return (options) => options.IsValidateSchema = true;
     }
+
+    /// <summary>Go WithCheckExpiration: refuse an expired or not-yet-valid credential.</summary>
+    public static CredentialOpt WithCheckExpiration() => (options) => options.IsCheckExpiration = true;
+
+    /// <summary>Go WithLeeway: clock skew for the time checks (negative is zero).</summary>
+    public static CredentialOpt WithLeeway(TimeSpan leeway) =>
+        (options) => options.Leeway = leeway > TimeSpan.Zero ? leeway : TimeSpan.Zero;
+
+    /// <summary>Go WithReplaceProof: sign again over an existing JWT signature.</summary>
+    public static CredentialOpt WithReplaceProof() => (options) => options.ReplaceProof = true;
 
     /// <summary>
     /// Enables proof verification during credential parsing.

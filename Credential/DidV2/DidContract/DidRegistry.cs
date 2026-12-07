@@ -11,6 +11,8 @@ public sealed class DidContractConfig
     public long ChainId { get; set; }
     public BigInteger? GasPrice { get; set; }
     public ulong GasLimit { get; set; } = 200_000;
+    /// <summary>(url, JSON-RPC request) -> response body; null posts over HTTP.</summary>
+    public Func<string, string, string>? RpcTransport { get; set; }
 }
 
 public sealed class CreateDidRequest
@@ -171,6 +173,56 @@ public sealed class DidRegistryContract
         if (cfg.ChainId <= 0) throw new InvalidOperationException("chain ID must be greater than 0, it's required");
         if (cfg.GasLimit == 0) cfg.GasLimit = DidRegistry.DefaultGasLimit;
         _cfg = cfg;
+    }
+
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30), MaxResponseContentBufferSize = 8 << 20 };
+
+    /// <summary>Go GetCapabilityEpoch: eth_call getCapabilityEpoch(signer) on the registry.</summary>
+    public ulong GetCapabilityEpoch(string signerAddress)
+    {
+        if (string.IsNullOrEmpty(signerAddress)) throw new InvalidOperationException("signer address is required");
+        var data = "0x" + AbiCodec.Selector("getCapabilityEpoch(address)")
+            + Convert.ToHexString(AbiCodec.PadAddress(signerAddress)).ToLowerInvariant();
+        var call = new Dictionary<string, string> { ["to"] = _cfg.ContractAddress, ["data"] = data };
+        return Quantity(Rpc("eth_call", call, "latest"), "capability epoch");
+    }
+
+    /// <summary>Go GetNonce: the account's pending transaction count.</summary>
+    public ulong GetNonce(string address) => Quantity(Rpc("eth_getTransactionCount", address, "pending"), "nonce");
+
+    private string Rpc(string method, params object[] parameters)
+    {
+        if (string.IsNullOrEmpty(_cfg.RpcUrl)) throw new InvalidOperationException("RPC client is not initialized, please check RPC URL and try again");
+        var body = System.Text.Json.JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method, @params = parameters });
+        var response = (_cfg.RpcTransport ?? HttpPost)(_cfg.RpcUrl, body);
+        using var doc = System.Text.Json.JsonDocument.Parse(response);
+        if (doc.RootElement.TryGetProperty("error", out var error) && error.ValueKind != System.Text.Json.JsonValueKind.Null)
+        {
+            throw new InvalidOperationException($"rpc {method}: {error}");
+        }
+        if (!doc.RootElement.TryGetProperty("result", out var result) || result.ValueKind != System.Text.Json.JsonValueKind.String)
+        {
+            throw new InvalidOperationException($"rpc {method}: no result");
+        }
+        return result.GetString()!;
+    }
+
+    private static string HttpPost(string url, string body)
+    {
+        using var content = new StringContent(body, Encoding.UTF8, "application/json");
+        using var response = Http.PostAsync(url, content).GetAwaiter().GetResult();
+        response.EnsureSuccessStatusCode();
+        return response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+    }
+
+    private static ulong Quantity(string hex, string what)
+    {
+        var digits = hex.StartsWith("0x", StringComparison.Ordinal) ? hex[2..] : hex;
+        if (digits.Length == 0) throw new InvalidOperationException($"contract returned no data for the {what}");
+        var value = System.Numerics.BigInteger.Parse("0" + digits, System.Globalization.NumberStyles.HexNumber,
+            System.Globalization.CultureInfo.InvariantCulture);
+        if (value > ulong.MaxValue) throw new InvalidOperationException($"{what} does not fit in 64 bits");
+        return (ulong)value;
     }
 
     public SignedTransaction CreateDidTx(CreateDidRequest req, IDidSigner txSigner) =>

@@ -64,7 +64,8 @@ public sealed class StatusListClient
     // url -> raw JSON body. Injected fetchers bypass the network and the guard entirely.
     private readonly Func<string, string> _fetch;
 
-    private static readonly HttpClient SharedHttpClient = CreateHttpClient();
+    private static readonly HttpClient GuardedHttpClient = CreateHttpClient(allowPrivateHosts: false);
+    private static readonly HttpClient PrivateHttpClient = CreateHttpClient(allowPrivateHosts: true);
 
     /// <summary>Default client: real HTTP fetch through the SSRF guard.</summary>
     public StatusListClient(bool allowPrivateHosts = false)
@@ -183,12 +184,9 @@ public sealed class StatusListClient
         return output.ToArray();
     }
 
-    private static HttpClient CreateHttpClient()
-    {
-        // Disable auto-redirects so the response cannot bounce onto an internal host.
-        var handler = new HttpClientHandler { AllowAutoRedirect = false };
-        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-    }
+    // No auto-redirects, and (unless private hosts are allowed) the connection goes to an address the handler checked.
+    private static HttpClient CreateHttpClient(bool allowPrivateHosts) =>
+        new(ResolverGuard.CreateGuardedHandler(allowPrivateHosts)) { Timeout = TimeSpan.FromSeconds(10) };
 
     private static string HttpGet(string url, bool allowPrivateHosts)
     {
@@ -197,7 +195,7 @@ public sealed class StatusListClient
         // HttpClient.Timeout stops at the headers under ResponseHeadersRead; one
         // deadline covers the body too, like Go http.Client{Timeout: 10s}.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var response = SharedHttpClient
+        var response = (allowPrivateHosts ? PrivateHttpClient : GuardedHttpClient)
             .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token)
             .GetAwaiter().GetResult();
         if (!response.IsSuccessStatusCode)

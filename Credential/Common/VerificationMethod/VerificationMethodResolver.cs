@@ -27,7 +27,7 @@ public class VerificationMethodResolver : IDidDocumentResolver
         _allowPrivateHosts = allowPrivateHosts;
         // Disable auto-redirects so a resolver response cannot bounce the client
         // onto an internal host; cap the overall request time.
-        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        var handler = ResolverGuard.CreateGuardedHandler(allowPrivateHosts);
         _httpClient = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromSeconds(10)

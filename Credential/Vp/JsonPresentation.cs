@@ -126,6 +126,11 @@ public class JsonPresentation : IPresentation
             PresentationHelper.VerifyCredentials((PresentationData)_jsonMap, options);
         }
 
+        if (options.IsCheckExpiration)
+        {
+            Common.Util.Validity.CheckPeriod("presentation", _jsonMap, options.Leeway);
+        }
+
         if (options.IsVerifyProof)
         {
             VerifyInternal(options);

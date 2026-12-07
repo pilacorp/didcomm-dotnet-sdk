@@ -5,6 +5,7 @@ using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Math;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
+using EcdsaSdApi = Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
@@ -173,8 +174,24 @@ public class JsonMap : Dictionary<string, object>
             StrictPurposeCheck.Enforce(doc, vmEntry, proof.ProofPurpose, proof.Created);
             return true;
         }
+        if (proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSASD2023)
+        {
+            // Throws when the base or derived proof does not verify (Go verifyECDSASDProof).
+            EcdsaSdApi.VerifyProof(ToJObject(BodyWithoutProof()), ToJObject(EcdsaProofConfig(proof)),
+                proof.ProofValue ?? throw new InvalidOperationException("proof has no proofValue"), pubKey);
+            StrictPurposeCheck.Enforce(doc, vmEntry, proof.ProofPurpose, proof.Created);
+            return true;
+        }
         throw new NotSupportedException($"Unsupported proof type: {proof.Type}");
     }
+
+    private const string ECDSASD2023 = "ecdsa-sd-2023";
+
+    // Newtonsoft would turn date strings into Date tokens and rewrite them: keep them as written.
+    private static Newtonsoft.Json.Linq.JObject ToJObject(object value) =>
+        Newtonsoft.Json.JsonConvert.DeserializeObject<Newtonsoft.Json.Linq.JObject>(
+            JsonSerializer.Serialize(value),
+            new Newtonsoft.Json.JsonSerializerSettings { DateParseHandling = Newtonsoft.Json.DateParseHandling.None })!;
 
     private static VerificationMethodEntry FindVmInDoc(DidDocument doc, string vmUrl)
     {

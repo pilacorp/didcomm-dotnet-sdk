@@ -63,27 +63,47 @@ public static class ResolverGuard
         }
     }
 
-    private static bool IsBlocked(IPAddress addr)
+    // The complete non-public table with IPv4-in-IPv6 unwrapping (::ffff:a.b.c.d, NAT64, 6to4) is IsPublicAddress's.
+    private static bool IsBlocked(IPAddress addr) => !IsPublicAddress(addr);
+
+    /// <summary>
+    /// A handler without redirects and proxy that, unless private hosts are allowed, resolves the host itself and
+    /// connects only to a public address: ValidateUrl resolves once and the client would resolve again, so a
+    /// rebinding DNS answer could differ between the two.
+    /// </summary>
+    public static SocketsHttpHandler CreateGuardedHandler(bool allowPrivateHosts)
     {
-        if (IPAddress.IsLoopback(addr) || addr.Equals(IPAddress.Any) || addr.Equals(IPAddress.IPv6Any))
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+        if (allowPrivateHosts)
         {
-            return true;
+            return handler;
         }
-        if (addr.IsIPv6LinkLocal || addr.IsIPv6SiteLocal || addr.IsIPv6UniqueLocal)
+        handler.UseProxy = false;
+        handler.ConnectCallback = async (ctx, ct) =>
         {
-            return true;
-        }
-        if (addr.AddressFamily == AddressFamily.InterNetwork)
-        {
-            var b = addr.GetAddressBytes();
-            // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 (CGNAT)
-            if (b[0] == 10) return true;
-            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
-            if (b[0] == 192 && b[1] == 168) return true;
-            if (b[0] == 169 && b[1] == 254) return true;
-            if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;
-        }
-        return false;
+            var addrs = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct).ConfigureAwait(false);
+            if (addrs.Length == 0 || addrs.Any(a => !IsPublicAddress(a)))
+            {
+                throw new InvalidOperationException($"host '{ctx.DnsEndPoint.Host}' resolves to a blocked address");
+            }
+            Exception? last = null;
+            foreach (var a in addrs)
+            {
+                var socket = new Socket(a.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await socket.ConnectAsync(new IPEndPoint(a, ctx.DnsEndPoint.Port), ct).ConfigureAwait(false);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch (Exception e)
+                {
+                    socket.Dispose();
+                    last = e;
+                }
+            }
+            throw last!;
+        };
+        return handler;
     }
 
     private static readonly IPNetwork[] NonPublic = new[]

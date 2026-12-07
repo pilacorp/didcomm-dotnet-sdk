@@ -72,7 +72,8 @@ public static class ResolveSigningVm
             if (vm.Revoked != null) continue;
             if (!IdInPurposeArray(vm.Id, doc.Id, purposeArr)) continue;
             var n = ParseSequentialFragment(vm.Id, doc.Id) ?? 0;
-            if (n > bestN)
+            // higher #key-N wins; a tie breaks on the larger id (ordinal), whatever the array order (Go selector.go)
+            if (n > bestN || (n == bestN && best != null && string.CompareOrdinal(vm.Id, best.Id) > 0))
             {
                 bestN = n;
                 best = vm;

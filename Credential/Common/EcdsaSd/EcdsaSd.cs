@@ -1047,14 +1047,6 @@ public static class EcdsaSd
     private static string Base64UrlNoPad(byte[] data) =>
         Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    private static byte[] Base64UrlDecode(string s)
-    {
-        var b64 = s.Replace('-', '+').Replace('_', '/');
-        switch (b64.Length % 4)
-        {
-            case 2: b64 += "=="; break;
-            case 3: b64 += "="; break;
-        }
-        return Convert.FromBase64String(b64);
-    }
+    /// <summary>Strict raw base64url, shared with every other decoder.</summary>
+    private static byte[] Base64UrlDecode(string s) => global::Pila.CredentialSdk.DidComm.Credential.Common.Util.Util.Base64UrlDecode(s);
 }

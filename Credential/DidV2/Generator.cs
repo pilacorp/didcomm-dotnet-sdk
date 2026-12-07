@@ -15,7 +15,8 @@ public sealed class DidGenerator
         {
             RpcUrl = _base.Rpc,
             ContractAddress = string.IsNullOrEmpty(_base.DidSmcAddr) ? DidV2Config.DefaultDidSmcAddress : _base.DidSmcAddr,
-            ChainId = _base.ChainId
+            ChainId = _base.ChainId,
+            RpcTransport = _base.RpcTransport
         });
     }
 
@@ -33,6 +34,8 @@ public sealed class DidGenerator
         DidV2Document.ValidateDidDocument(didDoc);
         var docHash = DidV2Document.HashDidDocument(didDoc);
         if (cfg.DidSigner == null) throw new InvalidOperationException("did signer is required");
+        // SyncNonce: the DID signer's pending transaction count, read from the chain (Go)
+        if (cfg.SyncNonce) cfg.Nonce = _contract.GetNonce(didAddr);
         var tx = _contract.CreateDidTx(new CreateDidRequest
         {
             IssuerAddress = issuerAddr,
@@ -48,6 +51,8 @@ public sealed class DidGenerator
     public IssuerSignature GenerateIssuerSignature(byte didType, string didAddr, string issuerAddr, DidConfig cfg)
     {
         if (cfg.IssuerSigner == null) throw new InvalidOperationException("issuer signer is required");
+        // SyncEpoch: the issuer signs over the epoch the chain holds, not the configured default (Go)
+        if (cfg.SyncEpoch) cfg.Epoch = _contract.GetCapabilityEpoch(issuerAddr);
         return Issuer.GenerateIssueDidSignature(new IssueDidPayload
         {
             ContractAddress = _base.DidSmcAddr,
@@ -74,6 +79,7 @@ public sealed class DidGenerator
             CapId = _base.CapId,
             SyncEpoch = _base.SyncEpoch,
             SyncNonce = _base.SyncNonce,
+            RpcTransport = _base.RpcTransport,
             ExtraVms = [.. _base.ExtraVms],
             EnableP256Vm = _base.EnableP256Vm
         };

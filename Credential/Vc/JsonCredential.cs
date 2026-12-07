@@ -274,6 +274,11 @@ public class JsonCredential : ICredential
             throw new NotImplementedException("Schema validation is not implemented yet.");
         }
 
+        if (options.IsCheckExpiration)
+        {
+            Common.Util.Validity.CheckPeriod("credential", _jsonMap, options.Leeway);
+        }
+
         if (options.IsVerifyProof)
         {
             VerifyInternal(options);

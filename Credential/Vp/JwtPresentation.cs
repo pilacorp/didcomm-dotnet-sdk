@@ -185,6 +185,12 @@ public class JwtPresentation : IPresentation
             PresentationHelper.VerifyCredentials(_payloadData, options);
         }
 
+        if (options.IsCheckExpiration)
+        {
+            Common.Util.Validity.CheckPeriod("presentation", _payloadData, options.Leeway);
+            Common.Util.Validity.CheckTimeClaims(_signingInput, options.Leeway);
+        }
+
         if (options.IsVerifyProof)
         {
             if (string.IsNullOrEmpty(_signature))

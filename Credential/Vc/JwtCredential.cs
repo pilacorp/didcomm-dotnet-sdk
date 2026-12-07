@@ -40,6 +40,15 @@ public class JwtCredential : ICredential
         // Convert CredentialContents to CredentialData
         var credentialData = CredentialHelper.SerializeCredentialContents(vcc);
 
+        // Selective disclosure is issued as vc+sd-jwt only: refuse digests before resolving anything.
+        using (var probe = JsonDocument.Parse(JsonSerializer.Serialize(credentialData)))
+        {
+            if (CarriesSdJwt(probe.RootElement))
+            {
+                throw new InvalidOperationException($"NewJwtCredential: contents carry SD-JWT digests: {SdJwtRequiresJose}");
+            }
+        }
+
         // Extract other claims from credentialContents
         var otherClaims = new Dictionary<string, object>();
         if (!string.IsNullOrEmpty(vcc.Issuer))
@@ -130,6 +139,46 @@ public class JwtCredential : ICredential
         return credential;
     }
 
+    /// <summary>Go ErrSDJWTRequiresJOSE.</summary>
+    public const string SdJwtRequiresJose = "selective disclosure requires the vc+sd-jwt (JOSE) format";
+
+    /// <summary>Go carriesSDJWT: _sd_alg at the top or in vc, an _sd member anywhere, or a {"...": digest} element.</summary>
+    private static bool CarriesSdJwt(JsonElement root)
+    {
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("_sd_alg", out _)) return true;
+            if (root.TryGetProperty("vc", out var vc) && vc.ValueKind == JsonValueKind.Object && vc.TryGetProperty("_sd_alg", out _))
+            {
+                return true;
+            }
+        }
+        return CarriesSdMachinery(root);
+    }
+
+    private static bool CarriesSdMachinery(JsonElement value)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Object:
+                if (value.TryGetProperty("_sd", out _)) return true;
+                return value.EnumerateObject().Any(p => CarriesSdMachinery(p.Value));
+            case JsonValueKind.Array:
+                foreach (var child in value.EnumerateArray())
+                {
+                    if (child.ValueKind == JsonValueKind.Object && child.EnumerateObject().Count() == 1
+                        && child.TryGetProperty("...", out _))
+                    {
+                        return true;
+                    }
+                    if (CarriesSdMachinery(child)) return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
     /// <summary>
     /// Parses a JWT credential from a JWT string.
     /// </summary>
@@ -144,6 +193,12 @@ public class JwtCredential : ICredential
 
         // Remove quotes if present
         rawJwt = rawJwt.Trim('"');
+
+        // base64url has no "~": one means the SD-JWT combined form
+        if (rawJwt.Contains('~'))
+        {
+            throw new ArgumentException($"ParseJwtCredential: token is in SD-JWT combined form: {SdJwtRequiresJose}");
+        }
 
         // Split JWT into parts
         var parts = rawJwt.Split('.');
@@ -167,6 +222,15 @@ public class JwtCredential : ICredential
         if (payloadMap == null)
         {
             throw new ArgumentException("Failed to unmarshal payload");
+        }
+
+        // Digests in the signed payload make it an SD-JWT whether or not a disclosure came with it
+        using (var signed = JsonDocument.Parse(payloadBytes))
+        {
+            if (CarriesSdJwt(signed.RootElement))
+            {
+                throw new ArgumentException($"ParseJwtCredential: payload carries SD-JWT digests: {SdJwtRequiresJose}");
+            }
         }
 
         // Store the vc claim in payload as payloadData
@@ -205,6 +269,7 @@ public class JwtCredential : ICredential
     /// </remarks>
     public void AddProof(string privateKeyHex, params CredentialOpt[] opts)
     {
+        RefuseOverwrite(opts);
         var digest = Canonicalizer.ComputeDigest(Encoding.UTF8.GetBytes(_signingInput));
         var signature = _kind switch
         {
@@ -214,6 +279,19 @@ public class JwtCredential : ICredential
                 "signing key kind is unknown; build the credential with NewJwtCredential")
         };
         _signature = Util.Base64UrlEncode(NormalizeLowS(signature, _kind));
+    }
+
+    /// <summary>
+    /// Go refuseOverwrite: a second signature changes the credential's hash (and anything anchored on it), so it
+    /// is refused unless the caller asks with <see cref="CredentialOpts.WithReplaceProof"/>.
+    /// </summary>
+    private void RefuseOverwrite(CredentialOpt[] opts)
+    {
+        if (!string.IsNullOrEmpty(_signature) && !Credential.GetOptions(opts).ReplaceProof)
+        {
+            throw new InvalidOperationException(
+                "credential is already signed; pass WithReplaceProof to replace the signature");
+        }
     }
 
     // Go signers emit low-S (go-ethereum crypto.Sign; signer.NormalizeLowS for
@@ -255,6 +333,8 @@ public class JwtCredential : ICredential
         {
             throw new ArgumentNullException(nameof(proof));
         }
+
+        RefuseOverwrite(opts);
 
         if (proof.Signature == null || proof.Signature.Length == 0)
         {
@@ -331,6 +411,13 @@ public class JwtCredential : ICredential
         if (options.IsValidateSchema)
         {
             throw new NotImplementedException("Schema validation is not implemented yet.");
+        }
+
+        if (options.IsCheckExpiration)
+        {
+            // validFrom/validUntil describe the credential, nbf/exp the token: both are checked
+            Common.Util.Validity.CheckPeriod("credential", _payloadData, options.Leeway);
+            Common.Util.Validity.CheckTimeClaims(_signingInput, options.Leeway);
         }
 
         if (options.IsVerifyProof)

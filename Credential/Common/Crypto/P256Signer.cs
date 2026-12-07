@@ -32,7 +32,9 @@ public static class P256Signer
         signer.Init(true, priv);
         var rs = signer.GenerateSignature(digest32);
         var r = rs[0].ToByteArrayUnsigned();
-        var s = rs[1].ToByteArrayUnsigned();
+        // Go's P-256 provider always returns low-S; verifiers that refuse high-S then accept it
+        var sValue = rs[1].CompareTo(curve.N.ShiftRight(1)) > 0 ? curve.N.Subtract(rs[1]) : rs[1];
+        var s = sValue.ToByteArrayUnsigned();
         var outBytes = new byte[64];
         Buffer.BlockCopy(r, 0, outBytes, 32 - r.Length, r.Length);
         Buffer.BlockCopy(s, 0, outBytes, 64 - s.Length, s.Length);

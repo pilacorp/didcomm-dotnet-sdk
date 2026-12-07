@@ -23,6 +23,8 @@ public sealed class DidConfig
     public string CapId { get; set; } = "";
     public bool SyncEpoch { get; set; }
     public bool SyncNonce { get; set; }
+    /// <summary>(url, JSON-RPC request) -> response body; null posts over HTTP.</summary>
+    public Func<string, string, string>? RpcTransport { get; set; }
     public List<VerificationMethodSpec> ExtraVms { get; set; } = [];
     public bool EnableP256Vm { get; set; }
 }
@@ -40,6 +42,7 @@ public static class DidOptions
     public static DidOption WithDidSigner(IDidSigner signer) => c => c.DidSigner = signer;
     public static DidOption WithSyncEpoch(bool sync) => c => c.SyncEpoch = sync;
     public static DidOption WithSyncNonce(bool sync) => c => c.SyncNonce = sync;
+    public static DidOption WithRpcTransport(Func<string, string, string> transport) => c => c.RpcTransport = transport;
     public static DidOption WithNonce(ulong nonce) => c => c.Nonce = nonce;
     public static DidOption WithCapId(string capId) => c => c.CapId = capId;
     public static DidOption WithP256VerificationMethod() => c => c.EnableP256Vm = true;

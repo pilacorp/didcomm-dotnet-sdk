@@ -66,6 +66,26 @@ internal static class CredentialHelper
             vcJson["credentialStatus"] = SerializeStatuses(vcc.CredentialStatus);
         }
 
+        if (vcc.TermsOfUse.Count > 0)
+        {
+            var terms = new List<object>();
+            for (var i = 0; i < vcc.TermsOfUse.Count; i++)
+            {
+                var term = vcc.TermsOfUse[i];
+                if (string.IsNullOrEmpty(term.Type))
+                {
+                    throw new ArgumentException($"termsOfUse[{i}].type is required");
+                }
+                var entry = new Dictionary<string, object> { ["type"] = term.Type };
+                if (!string.IsNullOrEmpty(term.Id))
+                {
+                    entry["id"] = term.Id;
+                }
+                terms.Add(entry);
+            }
+            vcJson["termsOfUse"] = terms;
+        }
+
         if (vcc.ValidFrom != default(DateTime))
         {
             vcJson["validFrom"] = vcc.ValidFrom.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ");

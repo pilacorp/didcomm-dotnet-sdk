@@ -14,7 +14,8 @@ public sealed class Rfc8785
 {
     // ponytail: Go's ParseFloat also takes hex floats ("0x1p-2") and digit underscores ("1_000"); those are
     // rejected here. Go's json.Marshal never writes them, so only direct Transform callers can see the gap.
-    private static readonly Regex Number = new(@"\A[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\z", RegexOptions.CultureInvariant);
+    private static readonly Regex Number = new(@"\A[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\z",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking); // linear on long digit runs
     private const string AsciiEscapes = "\\\"bfnrt";
     private const string BinaryEscapes = "\\\"\b\f\n\r\t";
     // Go has no depth cap (its goroutine stack grows to 1 GB); Go documents nest at most 10000 deep. Input
