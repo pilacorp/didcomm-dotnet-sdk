@@ -10,9 +10,8 @@ using Pila.CredentialSdk.DidComm.Credential.DidV2;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 
-// RDF over plain strings, ported from json-gold v0.7.0 (the Go SDK's library). dotNetRDF is used for expansion
-// and compaction only: its RDF layer silently drops IRIs it dislikes and rewrites others through System.Uri, so
-// signatures covered less than the document and disagreed with Go.
+// RDF over plain strings, ported from json-gold v0.7.0 (the Go SDK's library), like the rest of this folder's
+// JSON-LD: signatures are made over exactly what it produces.
 
 public enum TermKind { Iri, Blank, Literal }
 
@@ -99,7 +98,9 @@ internal static class IriRules
     internal static bool IsAbsolute(string value)
     {
         if (value.StartsWith("_:", StringComparison.Ordinal)) return true;
-        if (value.Any(c => c < 0x20 || c == 0x7f)) return false;
+        // url.Parse refuses control characters before the fragment only.
+        var fragment = value.IndexOf('#');
+        if (value.Take(fragment < 0 ? value.Length : fragment).Any(c => c < 0x20 || c == 0x7f)) return false;
         var scheme = Scheme.Match(value);
         if (!scheme.Success) return false;
         var rest = value[scheme.Length..];
@@ -124,6 +125,10 @@ internal static class IriRules
         {
             var end = host.LastIndexOf(']');
             if (end < 0) return false;
+            var literal = host[1..end];
+            var zone = literal.IndexOf("%25", StringComparison.Ordinal);
+            if (zone >= 0) literal = literal[..zone];
+            if (!IPAddress.TryParse(literal, out var ip) || ip.AddressFamily != AddressFamily.InterNetworkV6) return false;
             port = host[(end + 1)..];
         }
         else
@@ -135,6 +140,9 @@ internal static class IriRules
         }
         return port.Length == 0 || port[0] == ':' && port[1..].All(char.IsAsciiDigit);
     }
+
+    /// <summary>Go IsRelativeIri: what RDF conversion leaves out. A keyword is not.</summary>
+    internal static bool IsRelative(string value) => !JsonLdContext.IsKeyword(value) && !IsAbsolute(value);
 
     private const string S = @"[^\t\n\f\r ]";
     private const string UrlSchema = @"((ftp|tcp|udp|wss?|https?):\/\/)";
@@ -204,7 +212,7 @@ internal sealed class JsonLdToRdf
     internal static List<Quad> Convert(JArray expanded, bool strict)
     {
         var converter = new JsonLdToRdf(strict);
-        converter.Map((JArray)expanded.DeepClone(), "@default", null, "", null);
+        converter.Map((JArray)expanded.DeepClone(), "@default", "", "", null);
         foreach (var (name, graph) in converter._graphs.OrderBy(g => g.Key, StringComparer.Ordinal))
         {
             converter.Graph(name, graph);
@@ -232,6 +240,13 @@ internal sealed class JsonLdToRdf
         var elem = element as JObject ?? throw new InvalidOperationException("malformed JSON-LD input");
         if (!_graphs.TryGetValue(graphName, out var graph)) _graphs[graphName] = graph = new();
         var subjectNode = activeSubject is string s ? graph.GetValueOrDefault(s) : null;
+        // A reverse property's values are nodes, so there is nothing to attach to it. Elsewhere a value with no
+        // subject node (an index map of values under "@graph") panics in json-gold.
+        void Attach(JToken value)
+        {
+            if (subjectNode != null) AddValue(subjectNode, activeProperty, value);
+            else if (activeSubject is not JObject) throw new InvalidOperationException("malformed JSON-LD input");
+        }
 
         if (elem["@type"] is { } type)
         {
@@ -243,7 +258,7 @@ internal sealed class JsonLdToRdf
         if (elem.ContainsKey("@value"))
         {
             if (list != null) list.Add(elem);
-            else if (subjectNode != null) AddValue(subjectNode, activeProperty, elem);
+            else Attach(elem);
             return;
         }
         if (elem["@list"] is { } members)
@@ -252,7 +267,7 @@ internal sealed class JsonLdToRdf
             Map(members, graphName, activeSubject, activeProperty, result);
             var listObject = new JObject { ["@list"] = result };
             if (list != null) list.Add(listObject);
-            else if (subjectNode != null) AddValue(subjectNode, activeProperty, listObject);
+            else Attach(listObject);
             return;
         }
 
@@ -269,7 +284,7 @@ internal sealed class JsonLdToRdf
         {
             var reference = new JObject { ["@id"] = id };
             if (list != null) list.Add(reference);
-            else if (subjectNode != null) AddValue(subjectNode, activeProperty, reference);
+            else Attach(reference);
         }
 
         if (elem["@type"] is JArray nodeTypes)
@@ -292,8 +307,8 @@ internal sealed class JsonLdToRdf
                 foreach (var value in (JArray)property.Value) Map(value, graphName, referenced, property.Name, null);
             }
         }
-        if (elem["@graph"] is { } sub) Map(sub, id, null, "", null);
-        if (elem["@included"] is { } included) Map(included, graphName, null, "", null);
+        if (elem["@graph"] is { } sub) Map(sub, id, "", "", null);
+        if (elem["@included"] is { } included) Map(included, graphName, "", "", null);
 
         foreach (var property in elem.Properties().OrderBy(p => p.Name, StringComparer.Ordinal))
         {
@@ -310,6 +325,11 @@ internal sealed class JsonLdToRdf
     {
         if (node[property] is not JArray values) node[property] = values = new JArray();
         if (!_keys.TryGetValue(values, out var keys)) _keys[values] = keys = new(StringComparer.Ordinal);
+        // Go compares two @value objects, or two arrays, with == and panics.
+        if (value is JObject { } v1 && v1["@value"] is JContainer container && !keys.Add("container " + container.Type))
+        {
+            throw new InvalidOperationException("malformed JSON-LD input: comparing uncomparable type");
+        }
         var key = Key(value);
         if (key == null || keys.Add(key)) values.Add(value.DeepClone());
 
@@ -336,7 +356,7 @@ internal sealed class JsonLdToRdf
     private void Graph(string graphName, Dictionary<string, JObject> graph)
     {
         if (graph.Count == 0) return;
-        if (graphName != "@default" && !IriRules.IsAbsolute(graphName))
+        if (graphName != "@default" && IriRules.IsRelative(graphName))
         {
             Dropped("graph name", graphName);
             return;
@@ -344,7 +364,7 @@ internal sealed class JsonLdToRdf
         Term? name = graphName == "@default" ? null : Node(graphName);
         foreach (var (id, node) in graph.OrderBy(n => n.Key, StringComparer.Ordinal))
         {
-            if (!IriRules.IsAbsolute(id))
+            if (IriRules.IsRelative(id))
             {
                 if (node.Count > 1) Dropped("id", id);
                 continue;
@@ -431,7 +451,7 @@ internal sealed class JsonLdToRdf
         if (o["@list"] is JArray members) return List(members, graph);
 
         var id = (string)o["@id"]!;
-        if (!IriRules.IsAbsolute(id))
+        if (IriRules.IsRelative(id))
         {
             Dropped("id", id);
             return null;

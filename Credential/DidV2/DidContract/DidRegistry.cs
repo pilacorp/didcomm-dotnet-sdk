@@ -224,7 +224,8 @@ public sealed class DidRegistryContract
         if (string.IsNullOrEmpty(signerAddr)) throw new InvalidOperationException("signer address is required");
         var data = AbiCodec.EncodeFunction("getCapabilityEpoch(address)", AbiValue.Address(signerAddr));
         var output = Rpc().CallContract(Hex.ToAddress(_cfg.ContractAddress), data);
-        if (output.Length < 32) throw new InvalidOperationException("contract call failed: contract returned no data");
+        if (output.Length == 0) throw new InvalidOperationException("contract call failed: contract returned no data");
+        if (output.Length % 32 != 0) throw new InvalidOperationException($"contract call failed: improperly formatted output of {output.Length} bytes");
         var epoch = new BigInteger(output.AsSpan(0, 32), isUnsigned: true, isBigEndian: true);
         return epoch <= ulong.MaxValue ? (ulong)epoch : throw new InvalidOperationException("contract call failed: epoch exceeds uint64");
     }

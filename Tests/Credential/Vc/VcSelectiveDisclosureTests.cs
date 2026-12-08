@@ -330,6 +330,16 @@ public class VcSelectiveDisclosureTests
     }
 
     [Fact]
+    public void EcdsaSd_DerivedThatRevealsNoIssuerVerifies() // VC-230, as Go
+    {
+        var sd = EcdsaSdCredential.NewEcdsaSdCredential(Rich(Go.P256Did));
+        sd.AddProofByProvider(P256, ["/credentialSubject/id"], VcFixture.WithResolver);
+        var derived = sd.Derive([]);
+        Assert.Null(derived.ExtractField("issuer"));
+        derived.Verify(VcFixture.WithResolver);
+    }
+
+    [Fact]
     public void EcdsaSd_Refusals() // VC-227, 235, 236
     {
         Rejects(() => Base(Go.K1Did), "unsupported key kind");

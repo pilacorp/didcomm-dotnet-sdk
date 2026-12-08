@@ -62,7 +62,7 @@ public class JosePresentation : TokenPresentation
         {
             throw new ArgumentException("invalid JWT format");
         }
-        var parts = rawJwt.Trim('"').Split('.');
+        var parts = rawJwt.Split('.'); // quotes left here fail to decode, as in Go
 
         var typ = DecodePart(parts[0], "header").GetValueOrDefault("typ") as string ?? "";
         if (!IsPresentationTyp(typ))

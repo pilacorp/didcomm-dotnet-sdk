@@ -142,7 +142,8 @@ public class RpcTests
         using var node = new RpcStub((_, _) => JObject.FromObject(new
         {
             status = "0x1",
-            logs = new object?[] { null, new { address = log.Address, topics = log.Topics, data = log.Data, logIndex = "0x7" } }
+            cumulativeGasUsed = "0x1", gasUsed = "0x1", logsBloom = "0x" + new string('0', 512), transactionHash = CapId,
+            logs = new object?[] { null, new { address = log.Address, topics = log.Topics, data = log.Data, logIndex = "0x7", transactionHash = CapId } }
         }));
         var receipt = new EthRpcClient(node.Url).TransactionReceipt(CapId);
         Assert.Equal(1, receipt.Status);

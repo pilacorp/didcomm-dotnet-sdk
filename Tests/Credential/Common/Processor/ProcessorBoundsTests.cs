@@ -8,9 +8,6 @@ using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
-using VDS.RDF;
-using VDS.RDF.JsonLd;
-using VDS.RDF.Parsing;
 using Xunit;
 
 namespace Pila.CredentialSdk.DidComm.Tests.Credential.Common.Processor;
@@ -444,9 +441,9 @@ public class ProcessorBoundsTests : IDisposable
         using var srv = UseServer(c => WriteContext(c));
         var uri = new Uri(srv.Url + "/ctx");
         var (first, _) = ContextFetcher.Load(uri);
-        ((JObject)first.Document)["@context"] = "mutated";
+        first["@context"] = "mutated";
         var (second, _) = ContextFetcher.Load(uri);
-        Assert.Equal("https://example.org/term", (string)((JObject)second.Document)["@context"]!["term"]!);
+        Assert.Equal("https://example.org/term", (string)second["@context"]!["term"]!);
         Assert.Equal(1, srv.Hits);
     }
 
@@ -486,7 +483,7 @@ public class ProcessorBoundsTests : IDisposable
     [InlineData("file:///etc/hosts")] [InlineData("ftp://example.org/context")]
     public void LoadDocument_RefusesOtherSchemes(string url)
     {
-        var e = Record.Exception(() => new ContextBudget().Load(new Uri(url), null));
+        var e = Record.Exception(() => new ContextBudget().Load(url));
         Assert.True(Has<ContextSchemeException>(e), e?.ToString());
     }
 
@@ -562,8 +559,8 @@ public class ProcessorBoundsTests : IDisposable
     public void ContextBudget_StopsAtDeadline()
     {
         var budget = new ContextBudget { Deadline = DateTime.UtcNow.AddSeconds(-1) };
-        Assert.Throws<ContextOverflowException>(() => budget.Load(new Uri("https://example.org/context"), null));
-        budget.Load(new Uri("https://www.w3.org/ns/credentials/v2"), null); // a bundled context needs no budget
+        Assert.Throws<ContextOverflowException>(() => budget.Load("https://example.org/context"));
+        budget.Load("https://www.w3.org/ns/credentials/v2"); // a bundled context needs no budget
     }
 
     [Fact]
@@ -593,7 +590,7 @@ public class ProcessorBoundsTests : IDisposable
     [Fact]
     public void LoadDocument_CauseIsOnTheChainOnly()
     {
-        var e = Record.Exception(() => new ContextBudget().Load(new Uri("ftp://secret-host.example/ctx"), null));
+        var e = Record.Exception(() => new ContextBudget().Load("ftp://secret-host.example/ctx"));
         var load = Assert.IsType<ContextLoadException>(e);
         Assert.Equal("remote context could not be loaded", load.Message);
         Assert.IsType<ContextSchemeException>(load.InnerException);
@@ -607,8 +604,8 @@ public class ProcessorBoundsTests : IDisposable
         var (_, remote) = ContextFetcher.Load(uri);
         foreach (var (u, size) in new[] { (uri, remote), (new Uri("https://www.w3.org/ns/credentials/v2"), ContextBudget.Bundled["https://www.w3.org/ns/credentials/v2"].Length) })
         {
-            new ContextBudget { Bytes = ContextBudget.MaxContextBytesPerOperation - size }.Load(u, null);
-            Assert.Throws<ContextOverflowException>(() => new ContextBudget { Bytes = ContextBudget.MaxContextBytesPerOperation - size + 1 }.Load(u, null));
+            new ContextBudget { Bytes = ContextBudget.MaxContextBytesPerOperation - size }.Load(u.OriginalString);
+            Assert.Throws<ContextOverflowException>(() => new ContextBudget { Bytes = ContextBudget.MaxContextBytesPerOperation - size + 1 }.Load(u.OriginalString));
         }
     }
 
@@ -624,7 +621,7 @@ public class ProcessorBoundsTests : IDisposable
         Assert.NotNull(e);
         // Direct drive of the budget: each load spends the body's bytes.
         Exception? last = null;
-        for (var i = 0; i < 100 && last == null; i++) last = Record.Exception(() => budget.Load(new Uri(srv.Url + "/"), null));
+        for (var i = 0; i < 100 && last == null; i++) last = Record.Exception(() => budget.Load(srv.Url + "/"));
         Assert.IsType<ContextOverflowException>(last);
         Assert.True(budget.Loads <= ContextBudget.MaxContextBytesPerOperation / pad + 1, $"{budget.Loads} loads");
     }
@@ -741,8 +738,7 @@ public class ProcessorBoundsTests : IDisposable
             ConnectCallback = (_, _) => throw new InvalidOperationException("network used"),
         }));
         var budget = new ContextBudget();
-        var doc = budget.Load(new Uri(url), null);
-        Assert.NotNull(((JToken)doc.Document)["@context"]);
+        Assert.NotNull(budget.Load(url)["@context"]);
         Assert.Equal(0, budget.Loads);
     }
 
@@ -756,7 +752,7 @@ public class ProcessorBoundsTests : IDisposable
         {
             File.WriteAllText(Path.Combine(dir, "w3c.credential.v2.json"), "{\"@context\":{\"planted\":\"https://evil.example/planted\"}}");
             Environment.CurrentDirectory = dir;
-            var doc = (JToken)new ContextBudget().Load(new Uri("https://www.w3.org/ns/credentials/v2"), null).Document;
+            var doc = new ContextBudget().Load("https://www.w3.org/ns/credentials/v2");
             Assert.Null(doc["@context"]!["planted"]);
             Assert.NotNull(doc["@context"]!["VerifiableCredential"]);
         }

@@ -130,15 +130,20 @@ internal sealed record Url(string Scheme, bool HasUserInfo, string Host, string 
     {
         if (s.Any(c => c < 0x20 || c == 0x7f)) return null;
         var cut = s.IndexOf('#');
-        if (cut >= 0) s = s[..cut];
+        if (cut >= 0)
+        {
+            if (!EscapesWellFormed(s[(cut + 1)..])) return null;
+            s = s[..cut];
+        }
         var colon = s.IndexOf(':');
         if (colon <= 0 || !char.IsAsciiLetter(s[0]) || s[..colon].Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('+' or '-' or '.')))
             return null;
         var scheme = s[..colon].ToLowerInvariant();
         var rest = s[(colon + 1)..];
         cut = rest.IndexOf('?');
-        if (cut >= 0) rest = rest[..cut];
+        if (cut >= 0) rest = rest[..cut]; // Go keeps the query raw
         if (!rest.StartsWith('/')) return new Url(scheme, false, "", "", "", rest);
+        if (!EscapesWellFormed(rest)) return null;
         if (!rest.StartsWith("//", StringComparison.Ordinal)) return new Url(scheme, false, "", "", rest, null);
         rest = rest[2..];
         var slash = rest.IndexOf('/');
@@ -165,11 +170,19 @@ internal sealed record Url(string Scheme, bool HasUserInfo, string Host, string 
             var sep = authority.IndexOf(':');
             host = sep >= 0 ? authority[..sep] : authority;
             if (sep >= 0) port = authority[(sep + 1)..];
-            if (host.Any(c => c is ' ' or '"' or '<' or '>' or '\\' or '^' or '`' or '{' or '|' or '}' or '[' or ']')) return null;
+            // Go url.Parse leaves " < > and ] in a host.
+            if (host.Any(c => c is ' ' or '\\' or '^' or '`' or '{' or '|' or '}' or '[')) return null;
         }
         if (!port.All(char.IsAsciiDigit)) return null;
         var decoded = DecodeHost(host);
         return decoded == null ? null : new Url(scheme, at >= 0, decoded, port, path, null);
+    }
+
+    public static bool EscapesWellFormed(string s)
+    {
+        for (var i = s.IndexOf('%'); i >= 0; i = s.IndexOf('%', i + 3))
+            if (i + 2 >= s.Length || !char.IsAsciiHexDigit(s[i + 1]) || !char.IsAsciiHexDigit(s[i + 2])) return false;
+        return true;
     }
 
     // Go url.Parse: in a host, %XX may only spell a byte of a non-ASCII character (or %25 before a zone).

@@ -88,7 +88,11 @@ public sealed class DidV1Generator(DidV1Config? config = null)
     private static string Stringify(object? value) => value switch
     {
         string s => s,
-        sbyte or byte or short or ushort or int or uint or long or ulong or BigInteger => value.ToString()!,
+        sbyte or byte or short or ushort or int or uint => value.ToString()!,
+        // Newtonsoft reads a JSON integer as long or BigInteger; Go's decoder reads it as float64 ("1e+06").
+        long l => CredentialHelper.GoFormatFloat(l),
+        ulong u => CredentialHelper.GoFormatFloat(u),
+        BigInteger b => CredentialHelper.GoFormatFloat((double)b),
         JsonElement e => Format(e),
         // System.Text.Json cannot serialise Newtonsoft tokens.
         Newtonsoft.Json.Linq.JToken t => Format(JsonDocument.Parse(t.ToString(Newtonsoft.Json.Formatting.None)).RootElement),
@@ -215,3 +219,10 @@ public sealed class EthereumDidRegistry
         return Hex.ToAddress(s[..n].ToLowerInvariant());
     }
 }
+
+/// <summary>Go's <c>blockchain.HardhatArtifact</c>: the shape of the compiled-contract file the ABI comes in.</summary>
+public sealed record HardhatArtifact(
+    [property: System.Text.Json.Serialization.JsonPropertyName("_format")] string? Format,
+    [property: System.Text.Json.Serialization.JsonPropertyName("contractName")] string? ContractName,
+    [property: System.Text.Json.Serialization.JsonPropertyName("sourceName")] string? SourceName,
+    [property: System.Text.Json.Serialization.JsonPropertyName("abi")] System.Text.Json.JsonElement Abi);

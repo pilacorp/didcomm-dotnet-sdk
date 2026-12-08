@@ -4,7 +4,7 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 
 /// <summary>
 /// Scores the search URDNA2015 will do and refuses datasets that would take it
-/// factorial time (port of Go blankNodeWork / normalizeDataset). dotNetRDF has no
+/// factorial time (port of Go blankNodeWork / normalizeDataset). URDNA2015 has no
 /// limit of its own and the search cannot be stopped from outside.
 /// </summary>
 public static class BlankNodeWork

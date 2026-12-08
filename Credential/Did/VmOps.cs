@@ -153,14 +153,16 @@ public static class VmOps
         return "";
     }
 
+    // Only 02/03 and 04 encodings count as points, as in go-ethereum; anything else is compared as text.
     private static string NormalizeSecp256k1Hex(string h)
     {
         var trimmed = Hex.Normalize(h);
         try
         {
-            return Hex.ToHex(EthCrypto.CompressSecp256k1(Hex.Decode(trimmed)), prefix: false);
+            var point = EthCrypto.DecompressSecp256k1(Convert.FromHexString(trimmed));
+            return Hex.ToHex(EthCrypto.CompressSecp256k1(point), prefix: false);
         }
-        catch
+        catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException)
         {
             return trimmed;
         }
@@ -231,13 +233,15 @@ public static class VmOps
 
     private static string NextSequentialKid(DidDocument doc)
     {
-        var maxN = 0;
+        var maxN = 0L; // Go's int is 64-bit
         foreach (var vm in doc.VerificationMethod ?? [])
         {
             var frag = vm.Id.StartsWith(doc.Id, StringComparison.Ordinal) ? vm.Id[doc.Id.Length..] : vm.Id;
             if (!frag.StartsWith("#key-", StringComparison.Ordinal)) continue;
             // Go's strconv.Atoi: a sign is allowed, surrounding spaces are not.
-            if (int.TryParse(frag["#key-".Length..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) && n > maxN) maxN = n;
+            var digits = frag["#key-".Length..];
+            if (!digits.EndsWith('\0') // TryParse ignores trailing NULs
+                && long.TryParse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) && n > maxN) maxN = n;
         }
         return $"{doc.Id}#key-{maxN + 1}";
     }

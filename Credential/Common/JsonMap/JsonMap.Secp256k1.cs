@@ -130,7 +130,7 @@ public partial class JsonMap
             throw new InvalidOperationException(
                 $"{EcdsaSecp256k1Signature2019}: verification method \"{proof.VerificationMethod}\" does not hold a secp256k1 key");
         }
-        var publicKey = VmPublicKey(vm);
+        var publicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
         var parts = JwsDetached.SplitDetachedJws(proof.Jws ?? "")
             ?? throw new InvalidOperationException($"{EcdsaSecp256k1Signature2019}: malformed detached JWS");
         var alg = JwsDetached.AlgFromEncodedHeader(parts[0]);

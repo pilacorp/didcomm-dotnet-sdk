@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Numerics;
-using System.Text;
 using System.Text.Json;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DidV2.DidContract;
@@ -16,13 +15,12 @@ public interface IChainClient
 }
 
 /// <summary>
-/// The few JSON-RPC calls this SDK makes, as go-ethereum's ethclient sends them. HTTP(S) only. Every
+/// The few JSON-RPC calls this SDK makes, as go-ethereum's ethclient sends them, over http(s), ws(s) or IPC. Every
 /// failure (transport, RPC error, malformed result) throws.
 /// </summary>
 public sealed class EthRpcClient(string url) : IChainClient
 {
     private const string ZeroAddress = "0x0000000000000000000000000000000000000000";
-    private static readonly HttpClient Http = new();
 
     public BigInteger ChainId() => Quantity(Call("eth_chainId"));
 
@@ -41,17 +39,17 @@ public sealed class EthRpcClient(string url) : IChainClient
     {
         var r = Call("eth_getTransactionReceipt", txHash);
         if (r.ValueKind == JsonValueKind.Null) throw new InvalidOperationException("not found");
+        var (success, logs) = ReceiptJson.Parse(r);
         return new TransactionReceiptLike
         {
-            Status = r.TryGetProperty("status", out var status) ? (long)Quantity(status) : 0,
-            Logs = r.GetProperty("logs").EnumerateArray()
-                .Where(l => l.ValueKind != JsonValueKind.Null)
+            Status = success ? 1 : 0,
+            Logs = logs.OfType<ReceiptJson.Log>()
                 .Select(l => new ReceiptLog
                 {
-                    Address = l.GetProperty("address").GetString()!,
-                    Topics = l.GetProperty("topics").EnumerateArray().Select(t => t.GetString()!).ToList(),
-                    Data = l.GetProperty("data").GetString()!,
-                    Index = l.TryGetProperty("logIndex", out var i) ? (int)Quantity(i) : 0
+                    Address = l.Address,
+                    Topics = l.Topics.Select(t => Hex.ToHex(t)).ToList(),
+                    Data = Hex.ToHex(l.Data),
+                    Index = l.Index
                 })
                 .ToList()
         };
@@ -60,13 +58,8 @@ public sealed class EthRpcClient(string url) : IChainClient
     private JsonElement Call(string method, params object[] args)
     {
         var body = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method, @params = args });
-        using var request = new HttpRequestMessage(HttpMethod.Post, url)
-        {
-            Content = new StringContent(body, Encoding.UTF8, "application/json")
-        };
-        using var response = Http.Send(request);
-        response.EnsureSuccessStatusCode();
-        using var reply = JsonDocument.Parse(response.Content.ReadAsStream());
+        // The public methods are synchronous, as the rest of this SDK's chain API is.
+        using var reply = JsonDocument.Parse(JsonRpcTransport.SendAsync(url, body).GetAwaiter().GetResult());
         if (reply.RootElement.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
         {
             throw new InvalidOperationException($"{method}: {error.GetRawText()}");
@@ -81,7 +74,7 @@ public sealed class EthRpcClient(string url) : IChainClient
     private static BigInteger Quantity(JsonElement e)
     {
         var s = e.ValueKind == JsonValueKind.String ? e.GetString()! : "";
-        if (s.Length < 3 || !s.StartsWith("0x", StringComparison.Ordinal) || (s.Length > 3 && s[2] == '0')
+        if (s.Length < 3 || !s.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || (s.Length > 3 && s[2] == '0')
             || !s.Skip(2).All(Uri.IsHexDigit))
         {
             throw new InvalidOperationException($"invalid hex quantity: {e.GetRawText()}");

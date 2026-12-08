@@ -14,10 +14,10 @@ D2-A13 | ✅ same | DidV2Document.NewSpec/NewSecp256k1Vm/NewP256MultikeyVm/NewVe
 D2-A14 | ✅ same | DidV2Document.ValidateDidDocument/HashDidDocument
 D2-A15 | ✅ same | VmOps; VmOpsTests
 D2-A16 | ✅ same | VmOps purposes; VmOpsTests
-D2-A17 | ✅ same | Rfc8785.Transform (owned by agent proofs); Rfc8785Tests. NumberToJson is internal where Go exports it
+D2-A17 | ✅ same | Rfc8785.Transform and the now public Rfc8785.NumberToJson; Rfc8785Tests
 D2-A18 | ✅ same | IDidSigner, DefaultDidSigner; GeneratorTests
 D2-A19 | ✅ same | Issuer, IssueDidPayload, IssuerSignature; GeneratorTests.CapabilityPayloadAndItsRefusals
-D2-A20 | ✅ same | DidContractConfig (validated in DidRegistryContract ctor), DidRegistryContract; RPC over HTTP(S) only, Go also dials ws/ipc
+D2-A20 | ✅ same | RpcTests, RpcTransportTests (http, ws, IPC)
 D2-A21 | ✅ same | CreateDidTx, SetDocumentHashTx, SetDocumentHashByIssuerTx; GeneratorTests
 D2-A22 | ✅ same | GetCapabilityEpoch, GetNonce, DidRegistry.HasRole/SubtreeWriterRole; RpcTests (no CancellationToken: HttpClient 100s timeout)
 D2-A23 | ✅ same | DidRegistry.DecodeWriterAnchors; SubDidRuleTests.WriterAnchorDecodeRefusals, RpcTests.ReceiptIsDecodedFromJson
@@ -85,13 +85,13 @@ D2-055 | ✅ same | GeneratorTests.ValidateRules, ParsedDocumentsHashAndValidate
 D2-056 | ✅ same | GeneratorTests.ValidateRules, ParsedDocumentsHashAndValidateLikeGo; DocumentTests
 D2-057 | ✅ same | DocumentTests.DocHashVectors
 D2-058 | ✅ same | SubDidRuleTests.PossessionRefusals
-D2-059 | ✅ same | GeneratorTests.ParsedDocumentsHashAndValidateLikeGo (Go hashes)
+D2-059 | ✅ same | GeneratorTests.ParsedDocumentsHashAndValidateLikeGo (Go hashes). Edge: repeated members are last-wins in .NET, merged by encoding/json in Go
 D2-060 | ✅ same | GeneratorTests.ParsedDocumentsHashAndValidateLikeGo (Go hashes)
 D2-061 | ✅ same | Rfc8785Tests (code owned by agent proofs)
 D2-062 | ✅ same | Rfc8785Tests (code owned by agent proofs)
 D2-063 | ✅ same | Rfc8785Tests (code owned by agent proofs)
 D2-064 | ✅ same | VmOpsTests.AddRefusalsLeaveTheDocumentUntouched
-D2-065 | ✅ same | VmOpsTests.AddRotateRevoke_CopiesPurposesAndKeepsRevokedVm, FragmentsExpandAndContextIsAddedOnce
+D2-065 | ✅ same | VmOpsTests.AddRotateRevoke_CopiesPurposesAndKeepsRevokedVm, FragmentsExpandAndContextIsAddedOnce. ChainAuditTests.NextKeyNumberIsSixtyFourBit
 D2-066 | ✅ same | VmOpsTests.FragmentsExpandAndContextIsAddedOnce
 D2-067 | ✅ same | VmOpsTests.FragmentsExpandAndContextIsAddedOnce
 D2-068 | ✅ same | VmOpsTests.AddRefusalsLeaveTheDocumentUntouched
@@ -100,7 +100,7 @@ D2-070 | ✅ same | VmOpsTests.AddRefusalsLeaveTheDocumentUntouched
 D2-071 | ✅ same | VmOpsTests.AddRotateRevoke_CopiesPurposesAndKeepsRevokedVm, FragmentsExpandAndContextIsAddedOnce
 D2-072 | ✅ same | VmOpsTests.AddRefusalsLeaveTheDocumentUntouched
 D2-073 | ✅ same | VmOpsTests.FragmentsExpandAndContextIsAddedOnce
-D2-074 | ✅ same | VmOpsTests.AddRefusalsLeaveTheDocumentUntouched
+D2-074 | ✅ same | VmOpsTests.AddRefusalsLeaveTheDocumentUntouched. ChainAuditTests.OnlyGoEthereumEncodingsDeduplicate
 D2-075 | ✅ same | VmOpsTests.FragmentsExpandAndContextIsAddedOnce
 D2-076 | ✅ same | VmOpsTests.AddRotateRevoke_CopiesPurposesAndKeepsRevokedVm, FragmentsExpandAndContextIsAddedOnce
 D2-077 | ✅ same | VmOpsTests.AddRotateRevoke_CopiesPurposesAndKeepsRevokedVm, FragmentsExpandAndContextIsAddedOnce
@@ -126,7 +126,7 @@ D2-096 | ✅ same | GeneratorTests.CapabilityPayloadAndItsRefusals, IssuerSignat
 D2-097 | ✅ same | GeneratorTests.CapabilityPayloadAndItsRefusals, IssuerSignatureAndItsJsonMatchGo
 D2-098 | ✅ same | GeneratorTests.ThreeTransactionsAreByteIdenticalToGo
 D2-099 | ✅ same | GeneratorTests.ThreeTransactionsAreByteIdenticalToGo
-D2-100 | ✅ same | GeneratorTests.ThreeTransactionsAreByteIdenticalToGo
+D2-100 | ✅ same | GeneratorTests.ThreeTransactionsAreByteIdenticalToGo. On the shipped DIDRegistry bytecode this call reverts with Go's bytes and .NET's alike
 D2-101 | ✅ same | GeneratorTests.ThreeTransactionsAreByteIdenticalToGo
 D2-102 | ✅ same | GeneratorTests.TransactionRequestsAreValidated
 D2-103 | ✅ same | GeneratorTests.TransactionRequestsAreValidated
@@ -150,7 +150,7 @@ D2-120 | ✅ same | SubDidRuleTests.ValidateRefusals
 D2-121 | ✅ same | SubDidRuleTests.ValidateRefusals
 D2-122 | ✅ same | SubDidRuleTests.ValidateRefusals
 D2-123 | ✅ same | SubDidRuleTests.ValidateRefusals
-D2-124 | ✅ same | SubDidRuleTests.ConsentRefusals, VerifierTests.OfflineReasons
+D2-124 | ✅ same | SubDidRuleTests.ConsentRefusals, VerifierTests.OfflineReasons. ChainAuditTests.RootConsentVerifiesOnAResolverParsedDocument
 D2-125 | ✅ same | SubDidRuleTests.ConsentRefusals, VerifierTests.OfflineReasons
 D2-126 | ✅ same | SubDidRuleTests.ConsentRefusals, VerifierTests.OfflineReasons
 D2-127 | ✅ same | SubDidRuleTests.DocumentSignatureVerifiesWithEitherV
@@ -189,4 +189,4 @@ D2-159 | ✅ same | VerifierTests.OnChainReasons
 D2-160 | ✅ same | VerifierTests.UnreadableChainsAreErrorsNotVerdicts
 D2-161 | ✅ same | VerifierTests.UnreadableChainsAreErrorsNotVerdicts
 D2-162 | ✅ same | VerifierTests.CallerErrors
-D2-163 | ✅ same | VerifierTests.UnreadableChainsAreErrorsNotVerdicts
+D2-163 | ✅ same | VerifierTests.UnreadableChainsAreErrorsNotVerdicts. ChainAuditTests.DamagedReceiptIsAnErrorOnBothRpcPaths

@@ -9,6 +9,7 @@ using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 using Xunit;
+using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 using static Pila.CredentialSdk.DidComm.Tests.Credential.Vc.VcFixture;
 using Go = Pila.CredentialSdk.DidComm.Tests.Credential.Vc.GoVcInterop;
 
@@ -291,7 +292,7 @@ public class VcJsonSigningTests
     }
 
     [Fact]
-    public void ProofSets_MustAllVerify_AndEachBeByTheIssuer() // VC-130, 131, 132, 133
+    public void ProofSets_MustAllVerify_AndOneBeByTheIssuer() // VC-130, 131, 132, 133
     {
         // Mixed suites: the context the secp256k1 suite needs is there before the first proof.
         var both = ParseJson(new Dictionary<string, object?>(Document(VcFixture.Issuer))
@@ -302,15 +303,25 @@ public class VcJsonSigningTests
         both.AddProofByProvider(K1, VcFixture.WithResolver, CredentialOpts.WithVerificationMethodKey("key-1"));
         Verify(both);
 
-        // A second signer from another DID: its proof verifies, but it is not the issuer (the .NET binding).
+        // Co-signer from another DID (Go TestMultiProof_CrossDIDVerificationMethods): each proof is resolved by its
+        // own verificationMethod, and the issuer's is among them.
+        var delegated = CredentialOpts.WithVerificationMethodKey(VcFixture.Other + "#key-1");
         var cross = Signed(Go.P256Did, P256);
-        cross.AddProofByProvider(Wrong, VcFixture.WithResolver,
-            CredentialOpts.WithVerificationMethodKey(VcFixture.Other + "#key-1"));
-        Rejects(() => Verify(cross), "does not match credential issuer");
+        cross.AddProofByProvider(Wrong, VcFixture.WithResolver, delegated);
+        Verify(cross);
         Verify(cross, CredentialOpts.WithProofVerificationMethod(Go.P256Did + "#key-1"));
         Rejects(() => Verify(cross, CredentialOpts.WithProofVerificationMethod(VcFixture.Other + "#key-1")),
             "does not match credential issuer");
         Rejects(() => Verify(cross, CredentialOpts.WithProofVerificationMethod("did:x:y#z")), "no proof found");
+
+        // The binding still holds: without an issuer proof, any number of valid co-signers is refused.
+        var others = ParseJson(Document(Go.P256Did));
+        others.AddProofByProvider(Wrong, VcFixture.WithResolver, delegated);
+        others.AddProofByProvider(Wrong, VcFixture.WithResolver, delegated);
+        Rejects(() => Verify(others), "does not match credential issuer");
+        // Nor does a forged "issuer proof" (the issuer's method, another key) beside a valid co-signer.
+        others.Data.AddECDSAProof(Wrong.Sign, Go.P256Did + "#key-1", "assertionMethod");
+        Rejects(() => Verify(others), "invalid proof");
 
         // One of N invalid rejects the set; selecting the good one passes.
         var partial = Signed(Go.P256Did, P256);
@@ -320,6 +331,23 @@ public class VcJsonSigningTests
         onlyBad.Data.AddECDSAProof(Wrong.Sign, Go.P256Did + "#key-1", "assertionMethod");
         Rejects(() => Verify(onlyBad), "invalid proof");
         Verify(onlyBad, CredentialOpts.WithProofVerificationMethod(VcFixture.Issuer + "#key-2"));
+    }
+
+    [Fact]
+    public void ACrossDidProofSetMadeByGoVerifies() // VC-131
+    {
+        var cross = GoGaps.Item("crossDid");
+        using var rsa = RSA.Create();
+        rsa.ImportParameters(new RSAParameters
+        {
+            Modulus = U.Base64UrlDecode(cross.GetProperty("n").GetString()!),
+            Exponent = U.Base64UrlDecode(cross.GetProperty("e").GetString()!),
+        });
+        const string delegateDid = "did:example:delegate-rsa";
+        var resolver = new StaticDidResolver(Go.Resolver.ResolveDocument(Go.P256Did),
+            VerificationMethodBuilder.NewDidDocument(delegateDid, VerificationMethodBuilder.NewRsaVm(delegateDid, "key-1", rsa)));
+        var c = JsonCredential.ParseJsonCredential(Encoding.UTF8.GetBytes(cross.GetProperty("document").GetString()!));
+        c.Verify(CredentialOpts.WithResolver(resolver));
     }
 
     [Fact]

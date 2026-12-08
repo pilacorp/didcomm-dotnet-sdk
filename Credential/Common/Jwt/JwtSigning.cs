@@ -88,7 +88,9 @@ public static class JwtClaims
             throw new InvalidOperationException($"invalid {name} type: {raw.ValueKind}");
         }
         // Truncated to whole seconds; capped at the last instant DateTimeOffset holds (year 9999).
-        var seconds = (long)Math.Min(Math.Truncate(raw.GetDouble()), DateTimeOffset.MaxValue.ToUnixTimeSeconds());
+        // Past int64, Go's conversion breaks the claim and the token is refused.
+        var number = Math.Truncate(raw.GetDouble());
+        var seconds = number < long.MaxValue ? (long)Math.Min(number, DateTimeOffset.MaxValue.ToUnixTimeSeconds()) : 0;
         return seconds > 0 ? seconds : throw new InvalidOperationException($"invalid {name} value: {raw.GetRawText()}");
     }
 

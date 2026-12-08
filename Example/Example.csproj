@@ -9,6 +9,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The VC API server is its own project. -->
+    <Compile Remove="W3cVcApi\**" />
+    <Content Remove="W3cVcApi\**" />
+    <None Remove="W3cVcApi\**" />
     <ProjectReference Include="..\Pila.CredentialSdk.DidComm.csproj" />
   </ItemGroup>
 

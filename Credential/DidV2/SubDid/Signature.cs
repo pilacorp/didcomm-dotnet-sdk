@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Org.BouncyCastle.Asn1.Sec;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
@@ -62,6 +63,8 @@ public static class SubDidSignature
         {
             throw new ConsentInvalidException("rootConsent is missing");
         }
+        // DidDocument.Parse (and so a resolved document) holds metadata strings as JsonElement.
+        if (value is JsonElement { ValueKind: JsonValueKind.String } element) value = element.GetString()!;
         if (value is not string s || !StoredSignaturePattern.IsMatch(s))
         {
             throw new ConsentInvalidException("rootConsent must be 0x followed by 130 lowercase hex characters");

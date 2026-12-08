@@ -224,7 +224,7 @@ public static class EcdsaSd
         foreach (var kv in rawIdMap)
         {
             // kv.Key = input label (skolem label), kv.Value = verifier canonical label.
-            verifierLabelMap[kv.Value] = grouped.LabelMap[kv.Key];
+            verifierLabelMap[kv.Value] = grouped.LabelMap.GetValueOrDefault(kv.Key, ""); // Go: "" when unknown
         }
 
         return new DisclosureData
@@ -747,12 +747,7 @@ public static class EcdsaSd
         w.WriteByteString(baseSig);
         w.WriteByteString(publicKey);
         w.WriteByteString(hmacKey);
-        w.WriteStartArray(signatures.Count);
-        foreach (var s in signatures)
-        {
-            w.WriteByteString(s);
-        }
-        w.WriteEndArray();
+        WriteSignatures(w, signatures);
         w.WriteStartArray(mandatoryPointers.Length);
         foreach (var p in mandatoryPointers)
         {
@@ -761,6 +756,40 @@ public static class EcdsaSd
         w.WriteEndArray();
         w.WriteEndArray();
         return MultibaseProofValue(BaseProofHeader, w.Encode());
+    }
+
+    // Go's signature list is nil when there is none, which it encodes as null, not as an empty array.
+    private static void WriteSignatures(CborWriter w, List<byte[]> signatures)
+    {
+        if (signatures.Count == 0)
+        {
+            w.WriteNull();
+            return;
+        }
+        w.WriteStartArray(signatures.Count);
+        foreach (var s in signatures)
+        {
+            w.WriteByteString(s);
+        }
+        w.WriteEndArray();
+    }
+
+    // As Go decodes into a slice: null is empty, and the length may be indefinite.
+    private static List<T> ReadList<T>(CborReader r, Func<T> item)
+    {
+        var list = new List<T>();
+        if (r.PeekState() == CborReaderState.Null)
+        {
+            r.ReadNull();
+            return list;
+        }
+        r.ReadStartArray();
+        while (r.PeekState() != CborReaderState.EndArray)
+        {
+            list.Add(item());
+        }
+        r.ReadEndArray();
+        return list;
     }
 
     private static BaseProof ParseBaseProofValue(string proofValue)
@@ -781,22 +810,8 @@ public static class EcdsaSd
             PublicKey = r.ReadByteString(),
             HMACKey = r.ReadByteString()
         };
-        var sigN = r.ReadStartArray();
-        var sigs = new List<byte[]>();
-        for (int i = 0; i < sigN; i++)
-        {
-            sigs.Add(r.ReadByteString());
-        }
-        r.ReadEndArray();
-        bp.Signatures = sigs;
-        var pN = r.ReadStartArray();
-        var ptrs = new List<string>();
-        for (int i = 0; i < pN; i++)
-        {
-            ptrs.Add(r.ReadTextString());
-        }
-        r.ReadEndArray();
-        bp.MandatoryPointers = ptrs.ToArray();
+        bp.Signatures = ReadList(r, r.ReadByteString);
+        bp.MandatoryPointers = ReadList(r, r.ReadTextString).ToArray();
         r.ReadEndArray();
         RequireNoTrailingBytes(r);
         return bp;
@@ -809,12 +824,7 @@ public static class EcdsaSd
         w.WriteStartArray(5);
         w.WriteByteString(baseSig);
         w.WriteByteString(publicKey);
-        w.WriteStartArray(signatures.Count);
-        foreach (var s in signatures)
-        {
-            w.WriteByteString(s);
-        }
-        w.WriteEndArray();
+        WriteSignatures(w, signatures);
         w.WriteStartMap(compressed.Count);
         foreach (var kv in compressed)
         {
@@ -849,14 +859,7 @@ public static class EcdsaSd
             BaseSignature = r.ReadByteString(),
             PublicKey = r.ReadByteString()
         };
-        var sigN = r.ReadStartArray();
-        var sigs = new List<byte[]>();
-        for (int i = 0; i < sigN; i++)
-        {
-            sigs.Add(r.ReadByteString());
-        }
-        r.ReadEndArray();
-        dp.Signatures = sigs;
+        dp.Signatures = ReadList(r, r.ReadByteString);
 
         var mapN = r.ReadStartMap();
         var compressed = new Dictionary<ulong, byte[]>();
@@ -868,14 +871,7 @@ public static class EcdsaSd
         r.ReadEndMap();
         dp.LabelMap = DecompressLabelMap(compressed);
 
-        var mIdxN = r.ReadStartArray();
-        var mIdx = new List<int>();
-        for (int i = 0; i < mIdxN; i++)
-        {
-            mIdx.Add((int)r.ReadUInt64());
-        }
-        r.ReadEndArray();
-        dp.MandatoryIndexes = mIdx;
+        dp.MandatoryIndexes = ReadList(r, () => (int)r.ReadUInt64());
         r.ReadEndArray();
         RequireNoTrailingBytes(r);
         return dp;
@@ -1089,5 +1085,5 @@ public static class EcdsaSd
 
     // Strict base64url (base64.RawURLEncoding): one accepted spelling per value, no '=', '+' or '/'.
     private static byte[] Base64UrlDecode(string s) =>
-        Pila.CredentialSdk.DidComm.Credential.Common.Util.Util.Base64UrlDecode(s);
+        JsonMap.JwsDetached.DecodeSegment(s); // Go RawURLEncoding is not strict
 }

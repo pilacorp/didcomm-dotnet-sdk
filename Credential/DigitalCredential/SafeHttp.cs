@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DigitalCredential;
@@ -53,7 +54,9 @@ internal static class SafeHttp
     /// Judges every address where it is connected to (after DNS, on every redirect), uses no proxy, follows no
     /// redirect by itself and never decompresses.
     /// </summary>
-    public static HttpClient DefaultClient { get; } = new(new SocketsHttpHandler
+    public static HttpClient DefaultClient { get; } = NewDefaultClient();
+
+    internal static HttpClient NewDefaultClient() => new(new SocketsHttpHandler
     {
         UseProxy = false,
         UseCookies = false,
@@ -105,6 +108,7 @@ internal static class SafeHttp
         timeout.CancelAfter(limits.Timeout);
         var fresh = MaxFreshness;
         var step = "";
+        current = AsWritten(current, PathAndQuery(url));
         try
         {
             for (var redirects = 0; ;)
@@ -120,14 +124,15 @@ internal static class SafeHttp
                 if (freshness < fresh) fresh = freshness;
 
                 var status = (int)response.StatusCode;
-                if (status is 301 or 302 or 303 or 307 or 308 && Header(response.Headers, "Location") is { Count: > 0 } location)
+                // As Go: without a Location value the 3xx is the answer.
+                if (status is 301 or 302 or 303 or 307 or 308 && Header(response.Headers, "Location") is { Count: > 0 } location && location[0] != "")
                 {
                     var next = Redirect(current, location[0], limits);
                     if (limits.Follow != null && !limits.Follow(start!, next.Parts))
                         throw new FetchException(FetchError.RedirectNotAllowed, "redirect refused");
                     if (++redirects > limits.MaxRedirects)
                         throw new FetchException(FetchError.TooManyRedirects, $"more than {limits.MaxRedirects} redirects");
-                    current = next.Uri;
+                    current = AsWritten(next.Uri, Resolve(current.PathAndQuery, location[0]));
                     continue;
                 }
                 if (status is < 200 or > 299) throw new FetchException(FetchError.Status, $"status {status}", status);
@@ -170,10 +175,54 @@ internal static class SafeHttp
     {
         // System.Uri drops an empty userinfo, so the Location itself is looked at too.
         var raw = location.StartsWith("//", StringComparison.Ordinal) ? Url.Parse(current.Scheme + ":" + location) : Url.Parse(location);
-        if (Uri.TryCreate(current, location, out var next) && next.UserInfo == "" && raw?.HasUserInfo != true
+        if (!Url.EscapesWellFormed(location.Split('?')[0]))
+            throw new FetchException(FetchError.Failed, "failed to parse the Location header");
+        // A Location with a scheme is absolute even without "//" (RFC 3986 §5.2); System.Uri reads "https:x" as relative.
+        if (raw?.Host != "" && Uri.TryCreate(current, location, out var next) && next.UserInfo == "" && raw?.HasUserInfo != true
             && Url.Parse(next.AbsoluteUri) is { } parts && limits.Allows(parts))
             return (next, parts);
         throw new FetchException(FetchError.RedirectTargetNotAllowed, "redirect to a URL that is not allowed");
+    }
+
+    // Go sends the path and query as written; System.Uri would decode %41 and drop dot segments. A text with characters
+    // a URI cannot hold keeps System.Uri's escaping.
+    private static Uri AsWritten(Uri parsed, string pathAndQuery)
+    {
+        var uri = parsed.GetLeftPart(UriPartial.Authority) + pathAndQuery;
+        return Uris.Valid(uri) ? new Uri(uri, new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true }) : parsed;
+    }
+
+    // What follows the authority of a URL, without the fragment.
+    private static string PathAndQuery(string url)
+    {
+        url = url.Split('#')[0];
+        var start = url.IndexOf("//", StringComparison.Ordinal) + 2;
+        var at = url.IndexOfAny(['/', '?'], start);
+        return at < 0 ? "/" : url[at] == '?' ? "/" + url[at..] : url[at..];
+    }
+
+    // Go url.ResolveReference on the path and query: dot segments go (RFC 3986 §5.2.4), percent-encoding stays.
+    private static string Resolve(string current, string location)
+    {
+        var from = current.Split('?', 2);
+        var reference = location.Split('#')[0];
+        var absolute = reference.StartsWith("//", StringComparison.Ordinal) || Url.Parse(reference) != null;
+        if (absolute) reference = PathAndQuery(reference);
+        var to = reference.Split('?', 2);
+        if (!absolute && to[0] == "") return from[0] + (to.Length > 1 ? "?" + to[1] : from.Length > 1 ? "?" + from[1] : "");
+        var path = to[0].StartsWith('/') ? to[0] : from[0][..(from[0].LastIndexOf('/') + 1)] + to[0];
+        var kept = new List<string>();
+        var segments = path.Split('/');
+        foreach (var segment in segments.Skip(1))
+        {
+            if (segment == "..")
+            {
+                if (kept.Count > 0) kept.RemoveAt(kept.Count - 1);
+            }
+            else if (segment != ".") kept.Add(segment);
+        }
+        if (segments[^1] is "." or "..") kept.Add("");
+        return "/" + string.Join("/", kept) + (to.Length > 1 ? "?" + to[1] : "");
     }
 
     // The checks are made on the host as written; the request must go to that host.
@@ -182,10 +231,35 @@ internal static class SafeHttp
         || host.Equals(uri.Host, StringComparison.OrdinalIgnoreCase)
         || (IPAddress.TryParse(host, out var a) && IPAddress.TryParse(uri.IdnHost, out var b) && a.Equals(b));
 
-    private static bool IsOneOf(HttpResponseMessage response, string[] mediaTypes) =>
-        Header(response.Content.Headers, "Content-Type") is { Count: > 0 } values
-        && MediaTypeHeaderValue.TryParse(values[0].TrimEnd(' ', ';'), out var type)
-        && mediaTypes.Contains(type.MediaType, StringComparer.OrdinalIgnoreCase);
+    // Go mime.ParseMediaType: the type is one of those wanted and every parameter is well formed. The .NET parser
+    // takes a parameter without value and a name given twice.
+    private static bool IsOneOf(HttpResponseMessage response, string[] mediaTypes)
+    {
+        if (Header(response.Content.Headers, "Content-Type") is not { Count: > 0 } values) return false;
+        var semicolon = values[0].IndexOf(';');
+        var type = semicolon < 0 ? values[0] : values[0][..semicolon];
+        if (!mediaTypes.Contains(type.Trim(), StringComparer.OrdinalIgnoreCase)) return false;
+        var rest = semicolon < 0 ? "" : values[0][semicolon..];
+        var seen = new Dictionary<string, string>(StringComparer.Ordinal);
+        while ((rest = rest.TrimStart()) != "" && rest.TrimEnd() != ";")
+        {
+            if (Parameter.Match(rest) is not { Success: true } m) return false;
+            var name = m.Groups[1].Value.ToLowerInvariant();
+            var value = Escaped.Replace(m.Groups[2].Value, "$1");
+            if (seen.TryGetValue(name, out var other) && other != value) return false;
+            seen[name] = value;
+            rest = rest[m.Length..];
+        }
+        return true;
+    }
+
+    private const string Token = @"[!#$%&'*+\-.0-9A-Z^_`a-z{|}~]+";
+    private const string Special = @"[()<>@,;:\\""/\[\]?=]";
+
+    private static readonly Regex Parameter = new(
+        $@"\A;\s*({Token})\s*=\s*({Token}|""(?:\\{Special}|\\(?!{Special})|[^""\\\r\n])*"")", RegexOptions.CultureInvariant);
+
+    private static readonly Regex Escaped = new($@"\\({Special})", RegexOptions.CultureInvariant);
 
     // The header as sent, not as .NET would rewrite it.
     private static List<string> Header(HttpHeaders headers, string name) =>

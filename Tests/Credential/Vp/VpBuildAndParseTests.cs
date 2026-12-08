@@ -111,7 +111,8 @@ public class VpBuildAndParseTests
         var jws = Token("JWT", new { vp = VpFixture.Payload() });
         var jose = Token("vp+jwt", VpFixture.Payload());
         Assert.Equal(jws, Parser.ParsePresentation(Bytes("\"" + jws + "\"\n")).Serialize());
-        Assert.Equal(jose, JosePresentation.ParseJosePresentation(" \"" + jose + "\" ").Serialize());
+        Assert.Equal(jose, JosePresentation.ParseJosePresentation("\"" + jose + "\"").Serialize());
+        Rejects(() => JosePresentation.ParseJosePresentation(" \"" + jose + "\" "), "failed to decode header"); // as Go
         Assert.Equal(jws, JwtPresentation.ParseJwtPresentation("\"" + jws + "\"").Serialize());
         Rejects(() => JwtPresentation.ParseJwtPresentation(jws + " "), "invalid JWT format");
     }

@@ -299,14 +299,28 @@ public static class JwtVerifier
         try
         {
             var bytes = Base64UrlDecode(b64);
-            return JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(bytes)
+            var members = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(bytes)
                 ?? throw new InvalidOperationException($"invalid {what}: empty JSON");
+            // Go decodes into float64 and refuses a number that does not fit, wherever it is.
+            if (!members.Values.All(FitsFloat64))
+            {
+                throw new InvalidOperationException($"invalid {what}: number out of range");
+            }
+            return members;
         }
         catch (Exception ex) when (ex is FormatException or JsonException)
         {
             throw new InvalidOperationException($"invalid {what}: {ex.Message}");
         }
     }
+
+    private static bool FitsFloat64(JsonElement e) => e.ValueKind switch
+    {
+        JsonValueKind.Number => e.TryGetDouble(out var d) && double.IsFinite(d),
+        JsonValueKind.Array => e.EnumerateArray().All(FitsFloat64),
+        JsonValueKind.Object => e.EnumerateObject().All(p => FitsFloat64(p.Value)),
+        _ => true,
+    };
 
     private static Dictionary<string, JsonElement> ToDict(JsonElement obj)
     {

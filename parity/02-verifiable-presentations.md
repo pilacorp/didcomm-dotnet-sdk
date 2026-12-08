@@ -4,6 +4,8 @@ Checked against go-credential-sdk v1.14.1. Go interop in both directions: JSON-L
 
 Deliberate difference: JSON-LD verification requires every checked proof to be signed by `holder` (Go does not compare them).
 
+Differential audit: both SDKs were fed the same inputs for every behaviour case except VP-010 (success path) and VP-155.
+
 | ID | Result | Test / reason |
 |---|---|---|
 | VP-A01 | ✅ same | PresentationConfig.Init |
@@ -40,7 +42,7 @@ Deliberate difference: JSON-LD verification requires every checked proof to be s
 | VP-007 | ✅ same | VpBuildAndParseTests.ParsePresentation_DetectsTheFormat |
 | VP-008 | ✅ same | VpBuildAndParseTests.ParsePresentation_DetectsTheFormat |
 | VP-009 | ✅ same | VpBuildAndParseTests.ParsePresentation_DetectsTheFormat |
-| VP-010 | ✅ same | VpBuildAndParseTests.ParsePresentationWithValidation_ChecksProofAndCredentials (the test covers VC validation; the proof half needs the public default resolver) |
+| VP-010 | ⚠️ unverified | only the failure path was run on both sides: the call takes no resolver, and the default one cannot reach a local stub |
 | VP-011 | ✅ same | VpBuildAndParseTests.RoundTrips |
 | VP-012 | ✅ same | VpBuildAndParseTests.RoundTrips |
 | VP-013 | ✅ same | VpBuildAndParseTests.JwtAndJoseParsers_Refuse |
@@ -185,6 +187,6 @@ Deliberate difference: JSON-LD verification requires every checked proof to be s
 | VP-152 | ✅ same | VpSignAndVerifyTests.HolderShapes (no public parsed-contents model, as in Go; the holder id is what signing and binding use) |
 | VP-153 | ✅ same | VpSignAndVerifyTests.AccessorsAndDefaults |
 | VP-154 | ✅ same | VpSignAndVerifyTests.AccessorsAndDefaults |
-| VP-155 | ✅ same | VpSignAndVerifyTests.AccessorsAndDefaults (the default HTTP resolver refuses private and loopback hosts, unlike Go) |
+| VP-155 | ❌ differs | the default HTTP resolver refuses private and loopback hosts, unlike Go; not differential-tested |
 | VP-156 | ✅ same | VpSignAndVerifyTests.AccessorsAndDefaults |
 | VP-157 | ✅ same | VpSignAndVerifyTests.AccessorsAndDefaults |

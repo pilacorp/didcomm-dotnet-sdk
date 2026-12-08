@@ -466,11 +466,13 @@ internal static class CredentialHelper
                 return je.GetString();
 
             case JsonValueKind.Number:
+                // "-0" keeps its sign, as Go's float64 does.
                 if (je.TryGetInt64(out var l))
-                    return l;
-                if (je.TryGetDouble(out var d))
+                    return l == 0 && je.GetRawText()[0] == '-' ? -0.0 : l;
+                // Go's decoder refuses a number that does not fit a float64.
+                if (je.TryGetDouble(out var d) && double.IsFinite(d))
                     return d;
-                return je.GetRawText(); // fallback
+                throw new InvalidOperationException($"number {je.GetRawText()} is out of range");
 
             case JsonValueKind.True:
             case JsonValueKind.False:

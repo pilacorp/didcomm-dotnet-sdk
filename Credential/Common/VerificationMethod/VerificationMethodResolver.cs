@@ -217,7 +217,7 @@ public class VerificationMethodResolver : IDidDocumentResolver
         var publicKey = await GetPublicKeyAsync(verificationMethod);
 
         // Verify key pair
-        return EcdsaKeyVerifier.VerifyKeyPairFromHex(privateKeyHex, publicKey);
+        return EcdsaKeyVerifier.VerifyKeyPairFromHex(Util.Util.RemoveHexPrefix(privateKeyHex), publicKey);
     }
 
 }

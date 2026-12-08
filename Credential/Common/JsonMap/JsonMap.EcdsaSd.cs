@@ -24,7 +24,8 @@ public partial class JsonMap
         string[]? mandatoryPointers = null, ECPublicKeyParameters? vmPublicKey = null)
     {
         RequireSigningArguments(sign, verificationMethod, proofPurpose);
-        if (RawProofList().Count > 0)
+        // Any non-null member counts, an empty array included.
+        if (TryGetValue(ProofField, out var existing) && existing is not (null or JsonElement { ValueKind: JsonValueKind.Null }))
         {
             throw new InvalidOperationException(
                 "the document already carries a proof; an ecdsa-sd-2023 base proof replaces the proof set");
@@ -61,7 +62,7 @@ public partial class JsonMap
     private bool VerifyEcdsaSd(DidDocument doc, Proof proof)
     {
         var vm = FindVm(doc, proof.VerificationMethod);
-        var publicKey = VmPublicKey(vm);
+        var publicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
         // The configuration is the whole proof minus proofValue, as for ecdsa-rdfc-2019. Throws on failure.
         EcdsaSd.EcdsaSd.VerifyProof(BodyJObject(), ToJObject(ProofConfig(proof)), proof.ProofValue ?? "", publicKey);
         StrictPurposeCheck.Enforce(doc, vm, proof.ProofPurpose, proof.Created);

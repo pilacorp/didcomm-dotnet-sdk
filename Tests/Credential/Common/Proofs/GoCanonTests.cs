@@ -48,17 +48,11 @@ public class GoCanonTests
         return string.Concat(SdJsonLd.CanonicalizeNQuadsWithIdMap(lines).NQuads);
     }));
 
-    // Differences left, all of them pathological IRIs: dotNetRDF's expansion refuses or @vocab-prefixes some that
-    // json-gold keeps, and the strict path refuses the predicates json-gold silently leaves unsigned.
-    private static readonly string[] ExpandedDifferently = ["urn:a:b c", "urn:uuid:X#a#b", "tag:a,2024:\t"];
+    // The strict path refuses the predicates json-gold silently leaves unsigned.
     private static readonly string[] RefusedHere = ["https://e.org/%zz", "http://[::1", "http://a b.com/"];
 
-    private static bool KnownDifference(string name)
-    {
-        var (position, iri) = (name.Split(' ')[0], name[(name.IndexOf(' ') + 1)..]);
-        return position == "datatype" || ExpandedDifferently.Contains(iri) && position is "type" or "predicate"
-            || position == "predicate" && RefusedHere.Contains(iri);
-    }
+    private static bool KnownDifference(string name) => name.EndsWith(" tag:a,2024:\t", StringComparison.Ordinal)
+        || name.StartsWith("predicate ", StringComparison.Ordinal) && RefusedHere.Contains(name["predicate ".Length..]);
 
     [Fact]
     public void IrisAndControlCharacters_MatchGo()

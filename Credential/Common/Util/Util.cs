@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Pila.CredentialSdk.DidComm.Credential.Vc;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
@@ -148,36 +149,103 @@ public static class Util
     }
 
     /// <summary>
-    /// Converts object, string or bytes to JSON object represented by map.
+    /// Converts object, string or bytes to JSON object represented by map; null for a JSON null (Go's nil map).
     /// </summary>
-    public static Dictionary<string, object> ToMap(object v)
+    public static Dictionary<string, object>? ToMap(object v)
     {
-        byte[] b;
-        
-        switch (v)
+        var json = v switch
         {
-            case byte[] bytes:
-                b = bytes;
-                break;
-            case string str:
-                b = System.Text.Encoding.UTF8.GetBytes(str);
-                break;
-            default:
-                var json = JsonSerializer.Serialize(v);
-                b = System.Text.Encoding.UTF8.GetBytes(json);
-                break;
-        }
-
-        var jsonStr = System.Text.Encoding.UTF8.GetString(b);
-        var m = JsonSerializer.Deserialize<Dictionary<string, object>>(jsonStr);
-        
-        if (m == null)
-        {
-            throw new InvalidOperationException("Failed to deserialize to map");
-        }
-
-        return m;
+            byte[] bytes => bytes,
+            string str => System.Text.Encoding.UTF8.GetBytes(str),
+            _ => JsonSerializer.SerializeToUtf8Bytes(v),
+        };
+        return JsonSerializer.Deserialize<Dictionary<string, object>>(json);
     }
+
+    /// <summary>The map of <paramref name="v"/> plus every custom field whose name it does not already have.</summary>
+    public static Dictionary<string, object>? MergeCustomFields(object? v, Dictionary<string, object>? customFields)
+    {
+        var map = ToMap(v!);
+        if (customFields is { Count: > 0 })
+        {
+            AddCustomFields(
+                map ?? throw new InvalidOperationException("cannot add custom fields to a JSON null"), customFields);
+        }
+        return map;
+    }
+
+    /// <summary>Adds to <paramref name="obj"/> every custom field whose name it does not already have.</summary>
+    public static void AddCustomFields(Dictionary<string, object> obj, Dictionary<string, object>? customFields)
+    {
+        foreach (var (key, value) in customFields ?? [])
+        {
+            obj.TryAdd(key, value);
+        }
+    }
+
+    /// <summary>Go encoding/json bytes of <see cref="MergeCustomFields"/>.</summary>
+    public static byte[] MarshalWithCustomFields(object? v, Dictionary<string, object>? customFields) =>
+        GoMarshal(MergeCustomFields(v, customFields));
+
+    private static readonly JsonSerializerOptions AnyCase = new() { PropertyNameCaseInsensitive = true };
+
+    /// <summary>
+    /// Reads <paramref name="data"/> as <typeparamref name="T"/> (names match in any case, as Go) and puts into
+    /// <paramref name="customFields"/> every member that serializing the result does not write.
+    /// </summary>
+    public static T? UnmarshalWithCustomFields<T>(byte[] data, Dictionary<string, object> customFields)
+    {
+        var value = JsonSerializer.Deserialize<T>(data, AnyCase);
+        var known = ToMap(JsonSerializer.SerializeToElement(value));
+        foreach (var (key, field) in ToMap(data) ?? [])
+        {
+            if (known?.ContainsKey(key) != true)
+            {
+                customFields[key] = field;
+            }
+        }
+        return value;
+    }
+
+    /// <summary>
+    /// Copies the map and every nested object map and object list; other values keep their type and are shared.
+    /// </summary>
+    public static Dictionary<string, object> DeepCopyMap(Dictionary<string, object> source) =>
+        source.ToDictionary(kv => kv.Key, kv => DeepCopyValue(kv.Value));
+
+    private static object DeepCopyValue(object value) => value switch
+    {
+        Dictionary<string, object> map => DeepCopyMap(map),
+        List<object> list => list.Select(DeepCopyValue).ToList(),
+        object[] array when array.GetType() == typeof(object[]) => array.Select(DeepCopyValue).ToArray(),
+        _ => value,
+    };
+
+    /// <summary>
+    /// Go encoding/json bytes of a map: compact, keys sorted, &lt; &gt; &amp; U+2028 U+2029 escaped. A number read
+    /// from JSON (a <see cref="JsonElement"/>) is written as the float64 Go decodes it to; a .NET number keeps its type.
+    /// </summary>
+    internal static byte[] GoMarshal(object? value) => CredentialHelper.GoJson(Plain(value));
+
+    private static object? Plain(object? value) => value switch
+    {
+        JsonElement e => e.ValueKind switch
+        {
+            JsonValueKind.Object => e.EnumerateObject().GroupBy(p => p.Name)
+                .ToDictionary(g => g.Key, g => Plain(g.Last().Value)),
+            JsonValueKind.Array => e.EnumerateArray().Select(x => Plain(x)).ToList(),
+            JsonValueKind.String => e.GetString(),
+            JsonValueKind.Number => e.GetDouble(),
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => null,
+        },
+        null or string or byte[] or bool or sbyte or byte or short or ushort or int or uint or long or ulong
+            or float or double or decimal => value,
+        System.Collections.IDictionary map => map.Keys.Cast<string>().ToDictionary(k => k, k => Plain(map[k])),
+        System.Collections.IList list => list.Cast<object?>().Select(Plain).ToList(),
+        _ => Plain(JsonSerializer.SerializeToElement(value)),
+    };
 
     /// <summary>
     /// Encodes bytes to base64url string.

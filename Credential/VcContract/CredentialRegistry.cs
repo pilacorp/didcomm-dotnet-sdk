@@ -23,12 +23,11 @@ public sealed class CredentialRegistry : IDisposable
     private static readonly string TreeUpdated = Topic("TreeUpdated(address,uint256,bytes32)");
     private static readonly string BatchTreesUpdated = Topic("BatchTreesUpdated(address[],uint256[],bytes32[])");
 
-    private readonly HttpClient _http;
-    private readonly Uri _rpc;
+    private readonly string _rpc;
     private readonly string? _contract;
     private readonly HashSet<string> _trusted = [];
 
-    /// <param name="rpcUrl">http or https JSON-RPC endpoint.</param>
+    /// <param name="rpcUrl">JSON-RPC endpoint: http(s), ws(s), or the path of an IPC socket.</param>
     /// <param name="contractAddress">Target of the legacy view calls, also trusted. "" when unused.</param>
     /// <param name="alsoTrust">Further emitters whose logs are believed; never called.</param>
     public CredentialRegistry(string rpcUrl, string contractAddress = "", params string[] alsoTrust)
@@ -45,16 +44,17 @@ public sealed class CredentialRegistry : IDisposable
             _trusted.Add(ParseContractAddress(alsoTrust![i], $"invalid contract address in alsoTrust at index {i}"));
         }
 
-        if (!Uri.TryCreate(rpcUrl, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        if (!JsonRpcTransport.Supports(rpcUrl))
         {
-            throw new InvalidOperationException($"failed to connect to RPC \"{rpcUrl}\": only http and https are supported");
+            throw new InvalidOperationException($"failed to connect to RPC \"{rpcUrl}\": no known transport for its scheme");
         }
-        _rpc = uri;
-        _http = new HttpClient();
+        _rpc = rpcUrl;
     }
 
-    public void Dispose() => _http.Dispose();
+    /// <summary>Go's Close. Every request opens and closes its own connection, so there is nothing to release.</summary>
+    public void Dispose()
+    {
+    }
 
     /// <summary>
     /// The root a leaf and its sibling path produce: keccak256 of each pair in ascending byte order, leaves
@@ -207,7 +207,7 @@ public sealed class CredentialRegistry : IDisposable
         return false;
     }
 
-    private static bool LogAnchors(Log log, string issuer, byte[] root)
+    private static bool LogAnchors(ReceiptJson.Log log, string issuer, byte[] root)
     {
         var id = Hex.ToHex(log.Topics[0]);
         if (id == TreeRootAnchored)
@@ -277,15 +277,13 @@ public sealed class CredentialRegistry : IDisposable
 
     // ---- JSON-RPC ----
 
-    private sealed record Log(string Address, byte[][] Topics, byte[] Data);
-
-    private async Task<List<Log?>> SuccessfulLogsAsync(byte[] txHash, CancellationToken ct)
+    private async Task<List<ReceiptJson.Log?>> SuccessfulLogsAsync(byte[] txHash, CancellationToken ct)
     {
-        (bool Success, List<Log?> Logs)? receipt;
+        (bool Success, List<ReceiptJson.Log?> Logs)? receipt;
         try
         {
             var result = await RpcAsync("eth_getTransactionReceipt", [Hex.ToHex(txHash)], ct);
-            receipt = result.ValueKind == JsonValueKind.Null ? null : ParseReceipt(result);
+            receipt = result.ValueKind == JsonValueKind.Null ? null : ReceiptJson.Parse(result);
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
@@ -302,63 +300,6 @@ public sealed class CredentialRegistry : IDisposable
         return found.Logs;
     }
 
-    // Refuses what go-ethereum's types.Receipt refuses to unmarshal, so a damaged answer is never a verdict.
-    private static (bool, List<Log?>) ParseReceipt(JsonElement receipt)
-    {
-        foreach (var name in new[] { "cumulativeGasUsed", "logsBloom", "transactionHash", "gasUsed" })
-        {
-            Field(receipt, name);
-        }
-
-        var success = false;
-        if (receipt.TryGetProperty("status", out var status) && status.ValueKind != JsonValueKind.Null)
-        {
-            var s = status.GetString()!;
-            // hexutil.Uint64: "" is 0; otherwise 0x plus 1-16 digits without a leading zero.
-            if (s.Length != 0 &&
-                (s.Length is < 3 or > 18 || !s.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ||
-                 !s[2..].All(Uri.IsHexDigit) || (s.Length > 3 && s[2] == '0')))
-            {
-                throw new FormatException($"invalid receipt status: {s}");
-            }
-            success = s.Length == 3 && s[2] == '1';
-        }
-
-        var logs = new List<Log?>();
-        foreach (var log in Field(receipt, "logs").EnumerateArray())
-        {
-            if (log.ValueKind == JsonValueKind.Null)
-            {
-                logs.Add(null);
-                continue;
-            }
-            Field(log, "transactionHash");
-            logs.Add(new Log(
-                Hex.ToHex(Data(Field(log, "address"), 20)),
-                Field(log, "topics").EnumerateArray().Select(t => Data(t, 32)).ToArray(),
-                Data(Field(log, "data"))));
-        }
-        return (success, logs);
-    }
-
-    private static JsonElement Field(JsonElement obj, string name) =>
-        obj.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null
-            ? value
-            : throw new FormatException($"missing required field '{name}'");
-
-    /// <summary>go-ethereum hexutil bytes: a 0x-prefixed even-length string ("" is empty).</summary>
-    private static byte[] Data(JsonElement value, int? length = null)
-    {
-        var s = value.GetString() ?? throw new FormatException("expected a hex string");
-        if (s.Length != 0 && !s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new FormatException("hex string without 0x prefix");
-        }
-        var bytes = s.Length == 0 ? [] : Convert.FromHexString(s.AsSpan(2));
-        if (length != null && bytes.Length != length) throw new FormatException($"expected {length} bytes");
-        return bytes;
-    }
-
     private async Task<byte[]> EthCallAsync(string function, byte[] input, CancellationToken ct)
     {
         try
@@ -369,7 +310,7 @@ public sealed class CredentialRegistry : IDisposable
                 ["to"] = _contract!,
                 ["input"] = Hex.ToHex(input),
             };
-            var output = Data(await RpcAsync("eth_call", [call, "latest"], ct));
+            var output = ReceiptJson.Data(await RpcAsync("eth_call", [call, "latest"], ct));
             if (output.Length == 0 || output.Length % 32 != 0)
             {
                 throw new FormatException($"improperly formatted output of {output.Length} bytes");
@@ -385,10 +326,7 @@ public sealed class CredentialRegistry : IDisposable
     private async Task<JsonElement> RpcAsync(string method, object[] parameters, CancellationToken ct)
     {
         var body = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method, @params = parameters });
-        using var content = new StringContent(body, Encoding.UTF8, "application/json");
-        using var response = await _http.PostAsync(_rpc, content, ct);
-        response.EnsureSuccessStatusCode();
-        using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+        using var document = JsonDocument.Parse(await JsonRpcTransport.SendAsync(_rpc, body, ct));
         var reply = document.RootElement;
         if (reply.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
         {

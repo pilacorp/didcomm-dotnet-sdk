@@ -9,7 +9,7 @@ namespace Pila.CredentialSdk.DidComm.Tests.Credential.Common.Processor;
 /// <summary>
 /// 40 documents canonicalized by go-credential-sdk ("new" = processor.Canonicalize, "legacy" = CanonicalizeDocument);
 /// the fixture is the one the TypeScript SDK uses. A v2 JSON-LD VP with an embedded VC (or a JWT string) must
-/// give Go's bytes: json-gold drops @container/@type of verifiableCredential, dotNetRDF keeps them.
+/// give Go's bytes: json-gold ignores the @graph container of verifiableCredential, whose scoped context is null.
 /// </summary>
 public class GoCanonicalizeCasesTests
 {

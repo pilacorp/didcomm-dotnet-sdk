@@ -250,7 +250,6 @@ vp.Verify(PresentationOpts.WithVCValidation());
 - **.NET 8.0+**
 - **BouncyCastle.Cryptography** (2.6.2) - ECDH và cryptographic operations
 - **Newtonsoft.Json** (13.0.4) - JSON parsing
-- **dotNetRdf** (3.4.1) - JSON-LD / RDF canonicalization
 - **System.Security.Cryptography.Algorithms** (4.3.1) - AES-GCM support
 
 ## Performance & Best Practices

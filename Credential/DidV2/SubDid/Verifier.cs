@@ -10,7 +10,7 @@ namespace Pila.CredentialSdk.DidComm.Credential.DidV2.SubDid;
 /// <summary>The answer of GET /api/v3/sub-did/{did}/proof.</summary>
 public sealed class ProofResponse
 {
-    private static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true, MaxDepth = 10000 }; // Go's limit
 
     [JsonPropertyName("did")] public string Did { get; set; } = "";
     [JsonPropertyName("root_did")] public string RootDid { get; set; } = "";

@@ -48,6 +48,7 @@ public static class JwsDetached
     /// </summary>
     public static byte[] DecodeSegment(string segment)
     {
+        segment = segment.Replace("\r", "").Replace("\n", ""); // Go's decoder skips line breaks
         if (segment.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) || segment.Length % 4 == 1)
         {
             throw new FormatException("illegal base64url data");
@@ -85,7 +86,8 @@ public static class JwsDetached
     {
         try
         {
-            return Base64UrlDecode(encSig);
+            // Go's Strict() refuses unused trailing bits but still skips line breaks.
+            return Base64UrlDecode(encSig.Replace("\r", "").Replace("\n", ""));
         }
         catch (FormatException ex)
         {

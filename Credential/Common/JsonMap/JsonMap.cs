@@ -9,6 +9,7 @@ using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
 using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
+using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.JsonMap;
 
@@ -33,11 +34,8 @@ public partial class JsonMap : Dictionary<string, object>
     private const string CredentialsV2Context = "https://www.w3.org/ns/credentials/v2";
     private const string DataIntegrityV2Context = "https://w3id.org/security/data-integrity/v2";
 
-    public byte[] ToJSON()
-    {
-        var data = JsonSerializer.Serialize(this);
-        return Encoding.UTF8.GetBytes(data);
-    }
+    /// <summary>The bytes Go's ToJSON gives: <see cref="U.GoMarshal"/>.</summary>
+    public byte[] ToJSON() => U.GoMarshal(this);
 
     public Dictionary<string, object> ToMap()
     {
@@ -255,31 +253,10 @@ public partial class JsonMap : Dictionary<string, object>
         (string.IsNullOrEmpty(vmUrl) ? null : doc.VerificationMethod?.FirstOrDefault(vm => vm.Id == vmUrl))
         ?? throw new InvalidOperationException($"verification method '{vmUrl}' not found in DID '{doc.Id}' document");
 
-    // P-256 JWKs are decoded here, on-curve check included: VerificationMethodMaterial asks BouncyCastle for the
-    // curve by a name it does not know ("P-256") and dereferences null.
-    private static ECPublicKeyParameters VmPublicKey(VerificationMethodEntry vm)
-    {
-        if (vm.PublicKeyJwk is not { Kty: "EC", Crv: "P-256" } jwk)
-        {
-            return VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
-        }
-        var x = JwsDetached.DecodeSegment(jwk.X);
-        var y = JwsDetached.DecodeSegment(jwk.Y);
-        if (x.Length > 32 || y.Length > 32)
-        {
-            throw new InvalidOperationException("jwk P-256: coordinates must be at most 32 bytes");
-        }
-        var point = new byte[65];
-        point[0] = 4;
-        x.CopyTo(point, 33 - x.Length);
-        y.CopyTo(point, 65 - y.Length);
-        return EcdsaRawVerifier.PublicKeyFromHex(Convert.ToHexString(point), "secp256r1");
-    }
-
     private bool VerifyEcdsaRdfc(DidDocument doc, Proof proof)
     {
         var vm = FindVm(doc, proof.VerificationMethod);
-        var publicKey = VmPublicKey(vm);
+        var publicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
         var value = proof.ProofValue ?? "";
         bool ok;
         if (value.StartsWith(MultibaseBase58BtcPrefix, StringComparison.Ordinal))

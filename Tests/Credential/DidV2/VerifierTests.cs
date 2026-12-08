@@ -205,7 +205,8 @@ public class VerifierTests
             "eth_getTransactionReceipt" => Newtonsoft.Json.Linq.JObject.FromObject(new
             {
                 status = "0x1",
-                logs = new[] { new { address = log.Address, topics = log.Topics, data = log.Data } }
+                cumulativeGasUsed = "0x1", gasUsed = "0x1", logsBloom = "0x" + new string('0', 512), transactionHash = TxHash,
+                logs = new[] { new { address = log.Address, topics = log.Topics, data = log.Data, transactionHash = TxHash } }
             }),
             _ => "0x" + new string('0', 63) + "1"
         });

@@ -2,6 +2,8 @@
 
 Checked against go-credential-sdk v1.14.1. Go interop (both directions, same hash and contents): JSON-LD P-256 and secp256k1, VC 1.1 JWT, vc+jwt, vc+sd-jwt (+ presented subset, sha-512), external signing, ecdsa-sd base and derived.
 
+Differential audit: both SDKs were fed the same inputs. Not exercised that way: VC-033, VC-044..047 (N/A), VC-049, VC-063 default fetch.
+
 | ID | Result | Test / reason |
 |---|---|---|
 | VC-A01 | ✅ same | CredentialConfig.Init; GoInteropFixturesTests.LegacyHexRdfcCredential_VerifiesLikeGo |
@@ -32,7 +34,7 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-A26 | ✅ same | CredentialOpts (plus .NET-only WithOffline, WithStatusListClient) |
 | VC-A27 | ✅ same | SdJwtRequiresJoseException, JoseCredential.TypeVcJwt/TypeVcSdJwt/TypeEnvelopedVc/TypeJose |
 | VC-001 | ✅ same | VcContentAndOptionTests.Contents_RequireTheDataModelProperties |
-| VC-002 | ✅ same | VcContentAndOptionTests.Contents_RequireTheDataModelProperties |
+| VC-002 | ✅ same | VcContentAndOptionTests.Contents_RequireTheDataModelProperties Audit: .NET also refuses credentialSubject {} built from an empty Subject (as the reference says); Go accepts it at build and then refuses to parse it. |
 | VC-003 | ✅ same | VcContentAndOptionTests.Contents_RequireTheDataModelProperties |
 | VC-004 | ✅ same | VcContentAndOptionTests.Contents_RefuseBadContextEntries |
 | VC-005 | ✅ same | VcContentAndOptionTests.Contents_RefuseBadContextEntries |
@@ -46,14 +48,14 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-013 | ✅ same | VcContentAndOptionTests.Contents_OneIsAValue_SeveralAreAnArray |
 | VC-014 | ✅ same | VcContentAndOptionTests.Contents_OneIsAValue_SeveralAreAnArray |
 | VC-015 | ✅ same | VcContentAndOptionTests.Contents_StatusAndTermsNeedAType |
-| VC-016 | ✅ same | VcContentAndOptionTests.Contents_TimesAreRfc3339WithoutFraction (a Local DateTime keeps its offset; Utc/Unspecified write Z) |
+| VC-016 | ✅ same | VcContentAndOptionTests.Contents_TimesAreRfc3339WithoutFraction (a Local DateTime keeps its offset; Utc/Unspecified write Z) Audit: DateTime carries no offset, so only UTC or machine-local offsets can be written; Go writes any offset. |
 | VC-018 | ✅ same | VcContentAndOptionTests.TermsOfUseType_CanonicalizesAsDeclared |
 | VC-019 | ✅ same | VcContentAndOptionTests.TermsOfUseType_CanonicalizesAsDeclared |
 | VC-020 | ✅ same | GoVcInteropTests.Vc020_ContentsAndSigningInputMatch |
 | VC-021 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
 | VC-022 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
 | VC-023 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
-| VC-024 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |
+| VC-024 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat Audit: .NET refuses what Go reads: lone surrogate escapes and JSON nested deeper than 64. |
 | VC-025 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |
 | VC-026 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |
 | VC-027 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |
@@ -62,7 +64,7 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-030 | ✅ same | VcContentAndOptionTests.ParseCredential_UnwrapsAnEnvelopeOnce |
 | VC-031 | ✅ same | VcContentAndOptionTests.ParseCredential_UnwrapsAnEnvelopeOnce |
 | VC-032 | ✅ same | VcContentAndOptionTests.ParseCredential_UnwrapsAnEnvelopeOnce |
-| VC-033 | ✅ same | VcContentAndOptionTests.ParseCredentialWithValidation_ChecksSchemaAndProof (the test covers the schema half; the proof half needs the public default resolver) |
+| VC-033 | ⚠️ unverified | only the schema half was seen on both sides: the call takes no resolver, and the default one cannot reach a local stub |
 | VC-034 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
 | VC-035 | ✅ same | VcContentAndOptionTests.ExtractField_WalksObjectsOnly (also works on constructor-built credentials, where Go returns nil) |
 | VC-036 | ✅ same | VcContentAndOptionTests.ExtractField_WalksObjectsOnly (also works on constructor-built credentials, where Go returns nil) |
@@ -78,7 +80,7 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-046 | N/A | Go internal parse helpers with no production caller; the unused .NET copies were removed |
 | VC-047 | N/A | Go internal parse helpers with no production caller; the unused .NET copies were removed |
 | VC-048 | ✅ same | VcContentAndOptionTests.Options_Defaults (default resolver is built when first needed) |
-| VC-049 | ✅ same | VcContentAndOptionTests.Options_Defaults (default resolver is built when first needed) |
+| VC-049 | ⚠️ unverified | no differential run: the default HTTP resolver refuses private and loopback hosts, unlike Go, so it cannot be pointed at a local stub (unit test only) |
 | VC-050 | ✅ same | VcContentAndOptionTests.Options_Defaults (default resolver is built when first needed) |
 | VC-051 | ✅ same | VcContentAndOptionTests.Constructors_RunTheChecksAndIgnoreTheKeyOption |
 | VC-052 | ✅ same | VcContentAndOptionTests.Constructors_RunTheChecksAndIgnoreTheKeyOption |
@@ -92,8 +94,8 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-060 | ✅ same | VcContentAndOptionTests.ASignatureIsNotReplacedSilently |
 | VC-061 | ✅ same | VcContentAndOptionTests.JsonLdSigning_RefusesReplaceProof_AndNullSigners |
 | VC-062 | ✅ same | VcContentAndOptionTests.JsonLdSigning_RefusesReplaceProof_AndNullSigners |
-| VC-063 | ⚠️ unverified | validation verified with a custom loader only (VcContentAndOptionTests); the default fetch of credentialSchema.id needs a public host, and unlike Go it never reads local files or private hosts |
-| VC-064 | ✅ same | VcContentAndOptionTests.SchemaValidation_AcceptsAValidSubject_AndRejectsABadOne |
+| VC-063 | ✅ same | SchemaAndJcsTests.DefaultFetchValidatesAtBuildAndAtVerify (default client with a test-only address allowance for the local stub; a public https schema was also fetched by hand). Unlike Go, local files and private hosts are never read (DI-231) |
+| VC-064 | ✅ same | VcContentAndOptionTests.SchemaValidation_AcceptsAValidSubject_AndRejectsABadOne Audit: .NET refuses a schema with "allOf":[], Go accepts it. |
 | VC-065 | ✅ same | VcContentAndOptionTests.SchemaValidation_AcceptsAValidSubject_AndRejectsABadOne |
 | VC-066 | ✅ same | VcContentAndOptionTests.SchemaValidation_AcceptsAValidSubject_AndRejectsABadOne |
 | VC-067 | ✅ same | VcContentAndOptionTests.SchemaValidation_Errors |
@@ -105,7 +107,7 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-073 | ✅ same | VcContentAndOptionTests.ValidityWindow |
 | VC-074 | ✅ same | VcContentAndOptionTests.ValidityWindow |
 | VC-075 | ✅ same | VcContentAndOptionTests.ValidityWindow |
-| VC-076 | ✅ same | VcContentAndOptionTests.ValidityWindow |
+| VC-076 | ✅ same | VcContentAndOptionTests.ValidityWindow Audit: .NET also refuses year 0000 and offsets that leave years 1-9999, which Go parses. |
 | VC-077 | ✅ same | VcContentAndOptionTests.ValidityWindow |
 | VC-078 | ✅ same | VcContentAndOptionTests.ValidityWindow |
 | VC-079 | ✅ same | VcContentAndOptionTests.ValidityWindow |
@@ -125,7 +127,7 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-093 | ✅ same | VcContentAndOptionTests.Revocation_MalformedStatus |
 | VC-094 | ✅ same | VcContentAndOptionTests.Revocation_MalformedStatus |
 | VC-095 | ✅ same | VcContentAndOptionTests.Revocation_MalformedStatus |
-| VC-096 | ✅ same | VcContentAndOptionTests.Revocation_FailsClosed |
+| VC-096 | ✅ same | VcContentAndOptionTests.Revocation_FailsClosed Audit: .NET refuses a response with no or null "data" (Go reports not revoked), and its default client refuses redirects and private hosts. |
 | VC-097 | ✅ same | VcJsonSigningTests.SuiteFollowsTheKey; GoVcInteropTests |
 | VC-098 | ✅ same | VcJsonSigningTests.SuiteFollowsTheKey; GoVcInteropTests |
 | VC-099 | ✅ same | VcJsonSigningTests.SuiteFollowsTheKey; GoVcInteropTests |
@@ -159,21 +161,21 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-127 | ✅ same | VcJsonSigningTests.JsonWebSignature2020_Verifies_AndRejectsTamperingAndOtherKeys |
 | VC-128 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
 | VC-129 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
-| VC-130 | ✅ same | VcJsonSigningTests.ProofSets_MustAllVerify_AndEachBeByTheIssuer |
-| VC-131 | ❌ differs | deliberate: the .NET issuer binding requires every verified proof to be by the issuer, so a proof set mixing DIDs is refused unless WithProofVerificationMethod selects the issuer proof |
-| VC-132 | ✅ same | VcJsonSigningTests.ProofSets_MustAllVerify_AndEachBeByTheIssuer |
-| VC-133 | ✅ same | VcJsonSigningTests.ProofSets_MustAllVerify_AndEachBeByTheIssuer |
+| VC-130 | ✅ same | VcJsonSigningTests.ProofSets_MustAllVerify_AndOneBeByTheIssuer |
+| VC-131 | ✅ same | VcJsonSigningTests.ACrossDidProofSetMadeByGoVerifies, ProofSets_MustAllVerify_AndOneBeByTheIssuer; stricter than Go: one checked proof must be the issuer's |
+| VC-132 | ✅ same | VcJsonSigningTests.ProofSets_MustAllVerify_AndOneBeByTheIssuer |
+| VC-133 | ✅ same | VcJsonSigningTests.ProofSets_MustAllVerify_AndOneBeByTheIssuer |
 | VC-134 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
 | VC-135 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
 | VC-136 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
 | VC-137 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
 | VC-138 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
 | VC-139 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
-| VC-140 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
+| VC-140 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused Audit: .NET also refuses a line break inside the jws, which Go ignores. |
 | VC-141 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests |
 | VC-142 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests |
 | VC-143 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests |
-| VC-144 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests |
+| VC-144 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests Audit: for a number or boolean "proof" member Go Hash() errors and .NET returns a hash. |
 | VC-145 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests |
 | VC-146 | ✅ same | VcJsonSigningTests.Hash_PinnedFixture |
 | VC-147 | ✅ same | VcJsonSigningTests.TokenHash_IsOfTheExactString; GoVcInteropTests |
@@ -189,7 +191,7 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-157 | ✅ same | VcTokenTests.Jwt11_ExternalSignatures; GoVcInteropTests.Secp256k1Jwt_IsTheTokenGoIssues |
 | VC-158 | ✅ same | VcTokenTests.Jwt11_ExternalSignatures; GoVcInteropTests.Secp256k1Jwt_IsTheTokenGoIssues |
 | VC-159 | ✅ same | VcTokenTests.Jwt11_AParsedTokenReSignsWithoutKeyCheck |
-| VC-160 | ✅ same | VcTokenTests.Jwt11_AParsedTokenReSignsWithoutKeyCheck |
+| VC-160 | ✅ same | VcTokenTests.Jwt11_AParsedTokenReSignsWithoutKeyCheck Audit: .NET refuses non-zero trailing base64url bits in a signature, which Go accepts. |
 | VC-161 | ✅ same | VcTokenTests.Jwt11_Unsigned |
 | VC-162 | ✅ same | VcTokenTests.Jwt11_Unsigned |
 | VC-163 | ✅ same | VcTokenTests.Jwt11_Payload |
@@ -259,7 +261,7 @@ Checked against go-credential-sdk v1.14.1. Go interop (both directions, same has
 | VC-227 | ✅ same | VcSelectiveDisclosureTests.EcdsaSd_Refusals |
 | VC-228 | ✅ same | VcSelectiveDisclosureTests.EcdsaSd_AnOlderSecp256k1BaseProofStillDerivesAndVerifies |
 | VC-229 | ✅ same | VcSelectiveDisclosureTests.EcdsaSd_BaseAndDerivedVerify; GoVcInteropTests.GoSdBaseProof_DerivesHere |
-| VC-230 | ✅ same | VcSelectiveDisclosureTests.EcdsaSd_BaseAndDerivedVerify; GoVcInteropTests.GoSdBaseProof_DerivesHere |
+| VC-230 | ✅ same | VcSelectiveDisclosureTests.EcdsaSd_DerivedThatRevealsNoIssuerVerifies; a derived credential revealing no issuer has no issuer to bind |
 | VC-231 | ✅ same | VcSelectiveDisclosureTests.EcdsaSd_BaseAndDerivedVerify; GoVcInteropTests.GoSdBaseProof_DerivesHere |
 | VC-232 | ✅ same | VcSelectiveDisclosureTests.DotPathsToPointers |
 | VC-233 | ✅ same | VcSelectiveDisclosureTests.DotPathsToPointers |

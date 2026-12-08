@@ -4,13 +4,11 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
-using VDS.RDF.JsonLd;
-using VDS.RDF.JsonLd.Syntax;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 
 // Refusals of this SDK. All derive from JsonLdLimitException so entry points can
-// surface them even when dotNetRDF wraps them in its own exception.
+// surface them even when something wraps them on the way.
 public class JsonLdLimitException : InvalidOperationException
 {
     public JsonLdLimitException(string message, Exception? inner = null) : base(message, inner) { }
@@ -43,7 +41,7 @@ public static class ContextFetcher
     internal static TimeSpan FetchTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
     // The parsed document: only a body that parsed is cached. Every caller gets its own copy.
-    private sealed record Cached(JToken Doc, int Size, Uri DocumentUrl);
+    private sealed record Cached(JToken Doc, int Size);
 
     private static readonly object Gate = new();
     private static readonly Dictionary<string, Cached> Cache = new();
@@ -62,8 +60,8 @@ public static class ContextFetcher
         lock (Gate) { _client = client ?? DefaultClient; Cache.Clear(); }
     }
 
-    /// <summary>Loads a remote context: a fresh parse per caller, plus the size of the cached bytes.</summary>
-    public static (RemoteDocument Doc, int Size) Load(Uri uri)
+    /// <summary>Loads a remote context: a fresh copy per caller, plus the size of the cached bytes.</summary>
+    public static (JToken Doc, int Size) Load(Uri uri)
     {
         var key = uri.AbsoluteUri;
         Cached? entry;
@@ -78,8 +76,7 @@ public static class ContextFetcher
                 Cache[key] = entry;
             }
         }
-        var documentUrl = RefersToAnotherContext(entry.Doc) ? entry.DocumentUrl : null;
-        return (new RemoteDocument { DocumentUrl = documentUrl, Document = entry.Doc.DeepClone() }, entry.Size);
+        return (entry.Doc.DeepClone(), entry.Size);
     }
 
     /// <summary>One bounded, SSRF-guarded fetch of a JSON document, not cached (credential schemas).</summary>
@@ -88,15 +85,6 @@ public static class ContextFetcher
         try { return Fetch(uri).Doc; }
         catch (Exception e) { throw new InvalidOperationException("remote document could not be loaded", e); }
     }
-
-    // dotNetRDF compares the URL a protected term came from, so credentials/v2 followed by data-integrity/v2,
-    // which define DataIntegrityProof identically, fails as a redefinition (json-gold accepts it). A context
-    // gets a document URL only when it has a reference that must be resolved against it.
-    // ponytail: such a context still cannot repeat a protected term of another one.
-    internal static bool RefersToAnotherContext(JToken doc) => doc is JContainer container
-        && container.DescendantsAndSelf().OfType<JProperty>().Any(p => p.Name == "@import"
-            || p.Name == "@context" && (p.Value.Type == JTokenType.String
-                || p.Value is JArray a && a.Any(item => item.Type == JTokenType.String)));
 
     private static Cached Fetch(Uri uri)
     {
@@ -140,7 +128,7 @@ public static class ContextFetcher
                 continue;
             }
             var (raw, size) = ReadCapped(resp.Content.ReadAsStream(cts.Token), cts.Token);
-            return new Cached(JToken.Parse(raw), size, current);
+            return new Cached(JToken.Parse(raw), size);
         }
     }
 
@@ -182,7 +170,8 @@ public static class ContextFetcher
 
     // A proxy would connect on its behalf and hide the address, so the default uses none. The address is
     // judged where it is connected to: after DNS resolution, on every redirect and every attempt.
-    private static HttpClient CreatePublicOnlyClient()
+    // allowed is a test seam: the default is public addresses only, and a local stub needs one more.
+    internal static HttpClient CreatePublicOnlyClient(Func<IPAddress, bool>? allowed = null)
     {
         var handler = new SocketsHttpHandler
         {
@@ -194,7 +183,7 @@ public static class ContextFetcher
             ConnectCallback = async (ctx, ct) =>
             {
                 var addrs = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct).ConfigureAwait(false);
-                var pub = addrs.Where(ResolverGuard.IsPublicAddress).ToArray();
+                var pub = addrs.Where(allowed ?? ResolverGuard.IsPublicAddress).ToArray();
                 if (pub.Length == 0) throw new ContextAddressException();
                 Exception? last = null;
                 foreach (var a in pub)
@@ -225,14 +214,10 @@ public sealed class ContextBudget
     public const int MaxContextBytesPerOperation = 4 << 20;
 
     // Bundled W3C contexts resolve offline, from resources embedded in this assembly (Go: //go:embed), never
-    // from disk. Their loads include no remote context and spend bytes, not loads. The keys are Go's
-    // wellKnownContexts (processor.go) and the files are Go's byte for byte, except:
-    //  - w3c.credential.v2.json: verifiableCredential drops "@type": "@id", "@container": "@graph" and the nulling "@context" (as
-    //    credential-typescript-sdk PR #11). json-gold, which Go uses, puts an embedded VC's statements in the
-    //    default graph despite the @graph container; dotNetRDF honours it and puts them in a named graph, so
-    //    the same VP gave different N-Quads and a JSON-LD VP with an embedded VC verified in neither direction.
-    //    Without the container dotNetRDF yields json-gold's N-Quads (pinned by a test).
-    //  - citizenship/v4rc1 is bundled here only (the W3C ecdsa-sd-2023 vectors use it).
+    // from disk. They spend bytes, not loads. The keys are Go's wellKnownContexts (processor.go) and the files
+    // are Go's, except w3c.credential.v2.json (verifiableCredential drops "@type": "@id", "@container": "@graph"
+    // and the nulling "@context", as credential-typescript-sdk PR #11) and citizenship/v4rc1, bundled here only
+    // (the W3C ecdsa-sd-2023 vectors use it).
     private static readonly Dictionary<string, string> WellKnown = new()
     {
         ["https://www.w3.org/2018/credentials/v1"] = "w3c.credential.v1.json",
@@ -271,30 +256,29 @@ public sealed class ContextBudget
     public DateTime Deadline { get; set; } = DateTime.UtcNow + MaxContextLoadTime;
     public ContextTerms Terms { get; } = new();
 
-    /// <summary>The dotNetRDF DocumentLoader delegate.</summary>
-    public RemoteDocument Load(Uri uri, JsonLdLoaderOptions? options)
+    /// <summary>The document loader of the operation: bundled contexts by their exact URL, else fetched.</summary>
+    public JToken Load(string url)
     {
-        if (Bundled.TryGetValue(uri.ToString(), out var data))
+        if (Bundled.TryGetValue(url, out var data))
         {
             if ((Bytes += data.Length) > MaxContextBytesPerOperation) throw new ContextOverflowException();
-            // Parsed fresh per load, so the library can never mutate a shared context.
-            var bundled = JToken.Parse(Encoding.UTF8.GetString(data));
-            var documentUrl = ContextFetcher.RefersToAnotherContext(bundled) ? uri : null;
-            return new RemoteDocument { DocumentUrl = documentUrl, Document = bundled };
+            // Parsed fresh per load, so a caller can never change a shared context.
+            return JToken.Parse(Encoding.UTF8.GetString(data));
         }
         if (++Loads > MaxContextLoads || DateTime.UtcNow > Deadline) throw new ContextOverflowException();
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) throw new ContextLoadException(new ContextSchemeException());
         var (doc, size) = ContextFetcher.Load(uri);
         if ((Bytes += size) > MaxContextBytesPerOperation) throw new ContextOverflowException();
-        Terms.AddDocument(doc.Document as JToken);
+        Terms.AddDocument(doc);
         Terms.Check(ContextTerms.MaxContextTerms);
         return doc;
     }
 
     /// <summary>
-    /// Options for one operation: a fresh budget as the loader. When <paramref name="inlineDoc"/> is given its own
-    /// contexts go on that budget before the library processes them.
+    /// The initial context of one operation, with a fresh budget as its loader. When <paramref name="inlineDoc"/> is
+    /// given its own contexts go on that budget before they are processed.
     /// </summary>
-    public static JsonLdProcessorOptions NewOptions(JToken? inlineDoc, bool safeMode = false)
+    internal static JsonLdContext NewContext(JToken? inlineDoc, bool safeMode)
     {
         var budget = new ContextBudget();
         if (inlineDoc != null)
@@ -302,23 +286,19 @@ public sealed class ContextBudget
             budget.Terms.AddDocument(inlineDoc);
             budget.Terms.Check(ContextTerms.MaxInlineContextTerms);
         }
-        return new JsonLdProcessorOptions
-        {
-            ProcessingMode = JsonLdProcessingMode.JsonLd11,
-            SafeMode = safeMode,
-            DocumentLoader = budget.Load,
-        };
+        return new JsonLdContext(budget.Load, safeMode);
     }
 
     /// <summary>
-    /// Runs a library call so only clean errors escape: this SDK's refusals pass through (found on the chain if the
-    /// library wrapped them), anything else the library throws becomes an InvalidOperationException.
+    /// Runs a JSON-LD operation so only clean errors escape: this SDK's refusals pass through (found on the chain if they
+    /// were wrapped), anything else it throws becomes an InvalidOperationException.
     /// </summary>
     public static T Guard<T>(string op, Func<T> f)
     {
         try { return f(); }
         catch (JsonLdLimitException) { throw; }
-        catch (Exception e) when (e is not ArgumentException and not OperationCanceledException)
+        // ArgumentException included: callers check their own arguments before, so here it is hostile input.
+        catch (Exception e) when (e is not OperationCanceledException)
         {
             for (Exception? x = e; x != null; x = x.InnerException)
                 if (x is JsonLdLimitException limit) throw limit;

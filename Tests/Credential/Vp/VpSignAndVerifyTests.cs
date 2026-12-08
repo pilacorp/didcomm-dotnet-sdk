@@ -296,6 +296,42 @@ public class VpSignAndVerifyTests
         Rejects(() => Verify(vp), "does not match presentation holder");
     }
 
+    [Fact]
+    public void ACoSignerNeitherReplacesTheHolderNorSatisfiesChallengeOrDomain()
+    {
+        var coSigner = PresentationOpts.WithVerificationMethodKey(Fixture.Other + "#key-1");
+        var expected = new[] { PresentationOpts.WithExpectedChallenge("new"), PresentationOpts.WithExpectedDomain("d") };
+        PresentationOpt[] Bound(string challenge) =>
+            [PresentationOpts.WithChallenge(challenge), PresentationOpts.WithDomain("d")];
+        JsonPresentation Both(PresentationOpt[] holder, PresentationOpt[] other)
+        {
+            var vp = Vps.SignedJson(Vps.Contents(), P256, holder);
+            vp.AddProofByProvider(Wrong, [Vps.Resolver, coSigner, .. other]);
+            return vp;
+        }
+
+        Verify(Both(Bound("new"), Bound("new")), expected);
+
+        // Replay: a captured presentation (challenge "old", or none) with a third party's proof for "new" appended.
+        foreach (var holder in new[] { Bound("old"), Array.Empty<PresentationOpt>() })
+        {
+            var replay = Both(holder, Bound("new"));
+            Verify(replay);
+            Rejects(() => Verify(replay, expected), "does not match expected");
+            Rejects(() => Verify(replay, [.. expected,
+                PresentationOpts.WithProofVerificationMethod(Fixture.Other + "#key-1")]),
+                "does not match presentation holder");
+        }
+        // As Go, a co-signer without the expected values fails the set unless the holder proof is selected.
+        var unbound = Both(Bound("new"), []);
+        Rejects(() => Verify(unbound, expected), "does not match expected");
+        Verify(unbound, [.. expected, PresentationOpts.WithProofVerificationMethod(Go.P256Did + "#key-1")]);
+        // As Go, every proof naming the selected method must carry them, not only the first.
+        unbound.AddProofByProvider(P256, Vps.Resolver);
+        Rejects(() => Verify(unbound, [.. expected,
+            PresentationOpts.WithProofVerificationMethod(Go.P256Did + "#key-1")]), "does not match expected");
+    }
+
     // ---- external JSON-LD ------------------------------------------------------
 
     private static (JsonPresentation, Proof) External(Action<Proof>? afterSigning = null, ISignerProvider? signer = null)

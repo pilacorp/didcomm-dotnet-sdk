@@ -62,7 +62,7 @@ public partial class JsonMap
                 {
                     throw new InvalidOperationException($"parse P-256 jwk: unsupported curve: {jwk.Crv}");
                 }
-                if (!EcdsaRawVerifier.VerifyP256(VmPublicKey(vm), SHA256.HashData(input), signature))
+                if (!EcdsaRawVerifier.VerifyP256(VerificationMethodMaterial.EcPublicKeyFromEntry(vm), SHA256.HashData(input), signature))
                 {
                     throw new InvalidOperationException("JsonWebSignature2020 ES256 signature verification failed");
                 }
@@ -125,7 +125,7 @@ public partial class JsonMap
         var vmUrl = JwtProofVerificationMethod()
             ?? throw new InvalidOperationException("token is missing verification method id (kid/verificationMethod)");
         var vm = FindVm(doc, vmUrl);
-        var publicKey = VmPublicKey(vm);
+        var publicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
         var token = Text(SingleProofObject()!.Value, "jwt") is { Length: > 0 } jwt
             ? jwt
             : throw new InvalidOperationException("JWT token is missing");

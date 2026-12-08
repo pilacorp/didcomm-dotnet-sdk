@@ -1,31 +1,21 @@
 using System.Globalization;
 using System.IO;
-using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using VDS.RDF.JsonLd;
-using VDS.RDF.JsonLd.Syntax;
 using Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 
 /// <summary>
-/// JSON-LD processing for the ecdsa-sd-2023 selective-disclosure cryptosuite,
-/// expanding and compacting with dotNetRDF and doing RDF itself (Processor/Rdf.cs). Mirrors the Go
-/// credential/common/processor canonicalize_idmap.go primitives: expand,
-/// compact, toRDF N-Quads, and canonicalize with a blank-node id map.
+/// JSON-LD processing for the ecdsa-sd-2023 selective-disclosure cryptosuite and strict canonicalization. Mirrors
+/// the Go credential/common/processor canonicalize_idmap.go primitives: expand, compact, toRDF N-Quads, and
+/// canonicalize with a blank-node id map. The JSON-LD engine is Processor/, ported from Go's json-gold.
 ///
 /// The id map returned here uses bare blank-node labels on both sides,
 /// e.g. "b0" =&gt; "c14n0".
 /// </summary>
 public static class SdJsonLd
 {
-    // Options() builds a fresh per-operation ContextBudget (remote @context bounds, term bounds,
-    // bundled W3C contexts offline). SafeMode makes dotNetRDF record a dropped term as a warning; Expand
-    // turns that into a failure (lossless), matching the Go sdOptions SafeMode=true.
-    private static JsonLdProcessorOptions Options(JToken? inlineDoc) =>
-        ContextBudget.NewOptions(inlineDoc, safeMode: true);
-
     /// <summary>
     /// Expands a compact JSON-LD document (SafeMode: fails on undefined terms) and, like Go ExpandJSONLD,
     /// refuses a @type or @id that RDF conversion would drop.
@@ -34,11 +24,8 @@ public static class SdJsonLd
 
     private static JArray Expand(JToken doc, bool rejectDropped)
     {
-        var warnings = new List<JsonLdProcessorWarning>();
-        var expanded = JsonLdProcessor.Expand(doc, Options(doc), warnings);
-        // dotNetRDF's SafeMode only records a data drop as a warning; json-gold's (Go sdOptions) fails on it.
-        if (warnings.Count > 0)
-            throw new InvalidOperationException($"invalid property: {warnings[0].Message}");
+        // SafeMode: a property that would be dropped fails, as with Go's sdOptions.
+        var expanded = JsonLdExpander.Expand(doc, ContextBudget.NewContext(doc, safeMode: true));
         if (rejectDropped)
         {
             // SafeMode catches dropped properties; these catch dropped types and node identifiers.
@@ -51,8 +38,6 @@ public static class SdJsonLd
     }
 
     // Go relativeKeywordValues: a keyword value that is neither a keyword, a blank node nor an absolute IRI.
-    private static readonly Regex AbsoluteIri = new("^(_:|[A-Za-z][A-Za-z0-9+.-]*:)");
-
     private static string? FirstRelative(JToken t, string keyword)
     {
         switch (t)
@@ -68,7 +53,7 @@ public static class SdJsonLd
                     foreach (var v in (IEnumerable<JToken>?)(p.Value as JArray) ?? new[] { p.Value })
                     {
                         var s = v.Type == JTokenType.String ? (string)v! : null;
-                        if (s != null && !s.StartsWith('@') && !AbsoluteIri.IsMatch(s)) return s;
+                        if (s != null && !JsonLdContext.IsKeyword(s) && !IriRules.IsAbsolute(s)) return s;
                     }
                 }
                 break;
@@ -95,8 +80,11 @@ public static class SdJsonLd
     }
 
     /// <summary>Compacts an expanded JSON-LD document against <paramref name="context"/>.</summary>
-    public static JObject CompactJsonLd(JToken expanded, JToken? context) =>
-        ContextBudget.Guard("compact", () => JsonLdProcessor.Compact(expanded, context, Options(null)));
+    public static JObject CompactJsonLd(JToken expanded, JToken? context) => ContextBudget.Guard("compact", () =>
+    {
+        var initial = ContextBudget.NewContext(null, safeMode: true);
+        return initial.CompactDocument(JsonLdExpander.Expand(expanded, initial), context);
+    });
 
     /// <summary>
     /// Converts a JSON-LD document to N-Quads (each ending in "\n"), in toRDF

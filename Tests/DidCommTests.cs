@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using Newtonsoft.Json.Linq;
 using Pila.CredentialSdk.DidComm.Tests.Credential.DidV2;
 using Xunit;
@@ -100,21 +99,17 @@ public class DidCommTests
         Assert.ThrowsAny<CryptographicException>(() => Decryptor.DecryptJwe("{}", Shared));
     }
 
-    // Old messages: "ciphertext" holds ciphertext‖tag and "tag" is key[:16].
+    // Old messages ("ciphertext" holds ciphertext‖tag, "tag" is key[:16]) fail, as in Go v1.14.1.
     [Fact]
-    public void LegacyMessagesDecrypt()
+    public void LegacyMessagesAreRefusedAsByGo()
     {
-        var iv = new byte[12];
-        var plain = Encoding.UTF8.GetBytes("legacy");
-        var (body, tag) = (new byte[plain.Length], new byte[16]);
-        using (var gcm = new AesGcm(Shared, 16)) gcm.Encrypt(iv, plain, body, tag);
-        var legacy = Pila.CredentialSdk.DidComm.Jwe.JweBuilder.BuildJwe(iv, [.. body, .. tag], Shared[..16]);
-        Assert.Equal("legacy", Decryptor.DecryptJwe(legacy, Shared));
-
-        body[0] ^= 1;
-        var tampered = Pila.CredentialSdk.DidComm.Jwe.JweBuilder.BuildJwe(iv, [.. body, .. tag], Shared[..16]);
-        Assert.ThrowsAny<CryptographicException>(() => Decryptor.DecryptJwe(tampered, Shared));
-        var empty = Pila.CredentialSdk.DidComm.Jwe.JweBuilder.BuildJwe(iv, [], Shared[..16]);
-        Assert.ThrowsAny<CryptographicException>(() => Decryptor.DecryptJwe(empty, Shared));
+        // Go v1.14.1 DecryptJWE on these bytes with key 01..20: "decryption failed: cipher: message authentication failed".
+        const string legacy = """{"iv":"AAAAAAAAAAAAAAAA","ciphertext":"qhy8eN4spi9iWpGrdd8JAuguf4rP0g","tag":"AQIDBAUGBwgJCgsMDQ4PEA"}""";
+        var key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        Assert.ThrowsAny<CryptographicException>(() => Decryptor.DecryptJwe(legacy, key));
+        // The bytes are a genuine message: read as ciphertext‖tag alone they open.
+        var jwe = JObject.Parse(legacy);
+        jwe["tag"] = "";
+        Assert.Equal("legacy", Decryptor.DecryptJwe(jwe.ToString(), key));
     }
 }

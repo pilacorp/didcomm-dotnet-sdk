@@ -172,7 +172,7 @@ public class JsonCredential : ICredential
 
     /// <summary>
     /// Verifies every proof (or the one <see cref="CredentialOpts.WithProofVerificationMethod"/> selects) and
-    /// requires each of them to be signed by the issuer.
+    /// requires at least one of the checked proofs to be signed by the issuer.
     /// </summary>
     public void Verify(params CredentialOpt[] opts)
     {
@@ -223,22 +223,26 @@ public class JsonCredential : ICredential
 
         // Go's JSON-LD Verify does not bind the signer to `issuer`, so any DID holder can
         // sign a document that names another issuer and it passes (reference: "do not copy").
-        // Require the binding: every verified proof's signer DID must equal the issuer DID.
-        var issuer = JsonMapType.DidFromField(_data.GetValueOrDefault("issuer"))
-            ?? throw new InvalidOperationException("credential has no issuer to bind the proof to");
+        // Require the binding: one of the verified proofs must be the issuer's. Others may be co-signers; the key
+        // of each proof came from the document of its SignerDid, so a co-signer cannot pass for the issuer.
         var proofs = _data.Proofs();
         if (!string.IsNullOrEmpty(target))
         {
             proofs = [proofs.First(p => p.VerificationMethod == target)];
         }
-        foreach (var proof in proofs)
+        // A selective-disclosure holder may reveal no issuer at all (VC-230). Nothing is claimed, so there is nobody
+        // to impersonate; an issuer that is present but unreadable is still refused.
+        if (!_data.ContainsKey("issuer") && proofs.All(p => p.Cryptosuite == "ecdsa-sd-2023"))
         {
-            var signer = _data.SignerDid(proof);
-            if (signer != issuer)
-            {
-                throw new InvalidOperationException(
-                    $"proof signer DID \"{signer}\" does not match credential issuer \"{issuer}\"");
-            }
+            return;
+        }
+        var issuer = JsonMapType.DidFromField(_data.GetValueOrDefault("issuer"))
+            ?? throw new InvalidOperationException("credential has no issuer to bind the proof to");
+        var signers = proofs.Select(_data.SignerDid).ToList();
+        if (!signers.Contains(issuer))
+        {
+            throw new InvalidOperationException(
+                $"proof signer DID \"{string.Join(", ", signers)}\" does not match credential issuer \"{issuer}\"");
         }
     }
 }

@@ -46,8 +46,8 @@ public static class VerificationMethodMaterial
             throw new InvalidOperationException($"unsupported curve: {jwk.Crv} (want secp256k1, P-256 or P-384)");
         }
         return EcPublicKey(jwk.Crv,
-            Decode(() => U.Base64UrlDecode(jwk.X ?? ""), "X coordinate"),
-            Decode(() => U.Base64UrlDecode(jwk.Y ?? ""), "Y coordinate"));
+            Decode(() => JsonMap.JwsDetached.DecodeSegment(jwk.X ?? ""), "X coordinate"),
+            Decode(() => JsonMap.JwsDetached.DecodeSegment(jwk.Y ?? ""), "Y coordinate"));
     }
 
     /// <summary>As <see cref="EcPublicKeyFromJwk"/>, P-256 only.</summary>
@@ -67,8 +67,8 @@ public static class VerificationMethodMaterial
         }
         var parameters = new RSAParameters
         {
-            Modulus = Decode(() => U.Base64UrlDecode(jwk.N), "n"),
-            Exponent = Decode(() => U.Base64UrlDecode(jwk.E), "e")
+            Modulus = Decode(() => JsonMap.JwsDetached.DecodeSegment(jwk.N), "n"),
+            Exponent = Decode(() => JsonMap.JwsDetached.DecodeSegment(jwk.E), "e")
         };
         return Decode(() => RSA.Create(parameters), "RSA public key");
     }

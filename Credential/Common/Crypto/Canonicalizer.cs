@@ -5,7 +5,6 @@ using System.Text.Json;
 using Newtonsoft.Json.Linq;
 using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
-using VDS.RDF.JsonLd;
 using Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
@@ -51,7 +50,7 @@ public static class Canonicalizer
         return ContextBudget.Guard("failed to normalize document", () =>
         {
             var parsed = SdJsonLd.ParseJson(json);
-            var expanded = JsonLdProcessor.Expand(parsed, ContextBudget.NewOptions(parsed));
+            var expanded = JsonLdExpander.Expand(parsed, ContextBudget.NewContext(parsed, safeMode: false));
             var quads = JsonLdToRdf.Convert(expanded, strict: false);
             return Encoding.UTF8.GetBytes(string.Concat(BlankNodeWork.Normalize(quads).Lines));
         });

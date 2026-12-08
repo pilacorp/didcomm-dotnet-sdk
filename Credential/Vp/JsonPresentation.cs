@@ -147,8 +147,8 @@ public class JsonPresentation : IPresentation
     }
 
     /// <summary>
-    /// Verifies every proof (or the selected one), requires each of them to be signed by the holder, and enforces
-    /// the expected challenge and domain.
+    /// Verifies every proof (or the selected one), requires at least one of them to be signed by the holder, and
+    /// requires every checked proof, the holder's included, to carry the expected challenge and domain.
     /// </summary>
     public void Verify(params PresentationOpt[] opts)
     {
@@ -184,32 +184,28 @@ public class JsonPresentation : IPresentation
             throw new InvalidOperationException("invalid proof");
         }
         var proofs = _data.Proofs();
-        if (target.Length > 0)
-        {
-            proofs = [proofs.First(p => p.VerificationMethod == target)];
-        }
-        RequireSignedByHolder(proofs);
-        CheckChallengeAndDomain(proofs, options);
+        // Only the first proof naming the target had its signature checked, so only it can be the holder's.
+        RequireSignedByHolder(target.Length > 0 ? [proofs.First(p => p.VerificationMethod == target)] : proofs);
+        // As Go: every proof naming the target must carry the expected values, not only the verified one.
+        CheckChallengeAndDomain(
+            target.Length > 0 ? proofs.Where(p => p.VerificationMethod == target).ToList() : proofs, options);
     }
 
     // Go's JSON-LD presentation Verify does not bind the signer to `holder` (forgery gap,
-    // reference "do not copy"). Require it: every verified proof's signer DID == holder.
+    // reference "do not copy"). Require it: one of the verified proofs must be the holder's.
     private void RequireSignedByHolder(List<Proof> proofs)
     {
         var holder = HolderDid()
             ?? throw new InvalidOperationException("presentation has no holder to bind the proof to");
-        foreach (var proof in proofs)
+        var signers = proofs.Select(_data.SignerDid).ToList();
+        if (!signers.Contains(holder))
         {
-            var signer = _data.SignerDid(proof);
-            if (signer != holder)
-            {
-                throw new InvalidOperationException(
-                    $"proof signer DID \"{signer}\" does not match presentation holder \"{holder}\"");
-            }
+            throw new InvalidOperationException(
+                $"proof signer DID \"{string.Join(", ", signers)}\" does not match presentation holder \"{holder}\"");
         }
     }
 
-    private static void CheckChallengeAndDomain(List<Proof> proofs, PresentationOptions options)
+    private static void CheckChallengeAndDomain(IEnumerable<Proof> proofs, PresentationOptions options)
     {
         if (options.RequireAudience && options.ExpectedDomain.Length == 0)
         {

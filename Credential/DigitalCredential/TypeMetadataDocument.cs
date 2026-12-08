@@ -144,11 +144,12 @@ public sealed record TypeMetadataDocument
 
     private sealed class Ordered : List<(string Name, object? Value)>;
 
-    // omitempty: "", empty lists, false and null are left out where the flag says so.
+    // omitempty: "", empty lists, false and null are left out where the flag says so. An object that is set but has no
+    // member is written as {} (a Go pointer to a struct).
     private static Ordered Object(params (string Name, object? Value, bool OmitEmpty)[] members)
     {
         var o = new Ordered();
-        o.AddRange(members.Where(m => !m.OmitEmpty || m.Value is not (null or "" or false or ICollection { Count: 0 }))
+        o.AddRange(members.Where(m => !m.OmitEmpty || m.Value is not (null or "" or false) && m.Value is not (ICollection { Count: 0 } and not Ordered))
             .Select(m => (m.Name, m.Value)));
         return o;
     }

@@ -4,6 +4,8 @@ using System.Text.Json;
 using Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 using Pila.CredentialSdk.DidComm.Credential.Common.Schema;
 using Pila.CredentialSdk.DidComm.Credential.DidV2;
+using Pila.CredentialSdk.DidComm.Credential.Vc;
+using Pila.CredentialSdk.DidComm.Tests.Credential.Vc;
 using Xunit;
 
 namespace Pila.CredentialSdk.DidComm.Tests.Credential.Common.Proofs;
@@ -113,6 +115,60 @@ public class SchemaAndJcsTests
             ContextFetcher.SetHttpClient(null);
         }
         await served;
+    }
+
+    // VC-063 (Go TestCreateJWTCredentialWithValidateSchema): only WithSchemaValidation, no custom loader.
+    [Fact]
+    public async Task DefaultFetchValidatesAtBuildAndAtVerify()
+    {
+        using var listener = new HttpListener();
+        var port = Random.Shared.Next(20000, 60000);
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        var asked = new List<string>();
+        var served = Task.Run(async () =>
+        {
+            while (asked.Count < 3)
+            {
+                var context = await listener.GetContextAsync();
+                asked.Add(context.Request.Url!.AbsolutePath);
+                context.Response.ContentType = "application/json";
+                context.Response.OutputStream.Write(
+                    """{"properties":{"credentialSubject":{"required":["age"],"properties":{"age":{"minimum":0}}}}}"""u8);
+                context.Response.Close();
+            }
+        });
+
+        CredentialContents WithAge(int age)
+        {
+            var contents = VcFixture.Contents();
+            contents.Subject[0].CustomFields["age"] = age;
+            contents.Schemas = [new Schema { Id = $"http://127.0.0.1:{port}/schema", Type = "JsonSchema" }];
+            return contents;
+        }
+        var validate = CredentialOpts.WithSchemaValidation();
+        JwtCredential Build(int age) => JwtCredential.NewJwtCredential(WithAge(age), VcFixture.WithResolver, validate);
+
+        ContextFetcher.SetHttpClient(null);
+        // The public default never connects to a loopback host.
+        Assert.Contains("failed to validate schema", Record.Exception(() => Build(30))!.Message);
+        Assert.Empty(asked);
+
+        // The default client itself, allowed to reach the stub.
+        ContextFetcher.SetHttpClient(ContextFetcher.CreatePublicOnlyClient(_ => true));
+        try
+        {
+            var credential = Build(30);
+            credential.AddProofByProvider(VcFixture.P256);
+            credential.Verify(VcFixture.WithResolver, validate);
+            Assert.Contains("credential validation failed", Record.Exception(() => Build(-1))!.Message);
+            await served;
+            Assert.Equal(["/schema", "/schema", "/schema"], asked);
+        }
+        finally
+        {
+            ContextFetcher.SetHttpClient(null);
+        }
     }
 
     private static string C(string json) => Encoding.UTF8.GetString(Rfc8785.Transform(Encoding.UTF8.GetBytes(json)));

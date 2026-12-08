@@ -2,7 +2,7 @@
 
 ID | status | test name or reason
 ---|---|---
-CT-A01 | ✅ same | CredentialRegistryTests.ConstructorRefusals, LogsOnlyClient. Note: only http/https RPC URLs (Go also dials ws, wss, IPC); Close is Dispose
+CT-A01 | ✅ same | CredentialRegistryTests, RpcTransportTests (http, ws, IPC). ws/IPC connect per request, so a dial failure surfaces on first use
 CT-A02 | ✅ same | CredentialRegistryTests.VerifyByTx, RequestValidation
 CT-A03 | ✅ same | CredentialRegistryTests.EveryEventShape, TrustedSetAndPin
 CT-A04 | ✅ same | CredentialRegistryTests.FoldProofVectors
@@ -44,7 +44,7 @@ CT-032 | ✅ same | CredentialRegistryTests.MalformedLogsAreSkipped
 CT-033 | ✅ same | CredentialRegistryTests.MalformedLogsAreSkipped
 CT-034 | ✅ same | CredentialRegistryTests.ZeroRootIsNoWithoutAsking
 CT-035 | ✅ same | CredentialRegistryTests.ZeroRootIsNoWithoutAsking
-CT-036 | ✅ same | CredentialRegistryTests.ReceiptFailures, MalformedLogsAreSkipped (also 6000 damaged logs diffed against Go once, not committed)
+CT-036 | ✅ same | CredentialRegistryTests.ReceiptFailures, MalformedLogsAreSkipped (also 6000 damaged logs diffed against Go once, not committed). Receipts go-ethereum cannot unmarshal are errors: ChainAuditTests.DamagedReceiptIsAnErrorOnBothRpcPaths
 CT-037 | ✅ same | CredentialRegistryTests.VerifyByTx
 CT-038 | ✅ same | CredentialRegistryTests.VerifyByTx
 CT-039 | ✅ same | CredentialRegistryTests.VerifyByTx

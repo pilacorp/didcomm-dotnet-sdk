@@ -24,7 +24,7 @@ public static class Decryptor
 {
     private const int TagSize = 16;
 
-    private static readonly System.Text.Json.JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true };
+    private static readonly System.Text.Json.JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true, MaxDepth = 10000 }; // Go's limit
 
     /// <summary>
     /// Opens a JWE made by <see cref="Encryptor.Encrypt"/> (or Go). The protected header is not
@@ -50,17 +50,9 @@ public static class Decryptor
         using (gcm)
         {
             if (iv.Length != 12) throw new CryptographicException("decryption failed: iv must be 12 bytes");
-            try
-            {
-                // Go opens ciphertext‖tag, so any split of the sealed bytes between the two fields decrypts.
-                return Open(gcm, iv, ciphertext.Concat(tag).ToArray());
-            }
-            catch (AuthenticationTagMismatchException) when (CryptographicOperations.FixedTimeEquals(tag, sharedKey.AsSpan(0, TagSize)))
-            {
-                // Legacy messages carry key[:16] as "tag" and the real tag at the end of "ciphertext". Go means
-                // to read them but retries the identical bytes; GCM still authenticates the message here.
-                return Open(gcm, iv, ciphertext);
-            }
+            // Go opens ciphertext‖tag, so any split of the sealed bytes between the two fields decrypts. Its retry
+            // for old messages (tag = key[:16]) repeats these bytes and fails, so there is none here.
+            return Open(gcm, iv, ciphertext.Concat(tag).ToArray());
         }
     }
 
