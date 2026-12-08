@@ -16,7 +16,7 @@ public sealed class DidContractConfig
 public sealed class CreateDidRequest
 {
     public string IssuerAddress { get; set; } = "";
-    public IssuerSignature IssuerSig { get; set; } = new();
+    public IssuerSignature? IssuerSig { get; set; }
     public string DocHash { get; set; } = "";
     public string CapId { get; set; } = "";
     public byte DidType { get; set; }
@@ -28,7 +28,7 @@ public sealed class SetDocumentHashRequest
     public string DidAddress { get; set; } = "";
     public string DocHash { get; set; } = "";
     public string CapId { get; set; } = "";
-    public IssuerSignature IssuerSig { get; set; } = new();
+    public IssuerSignature? IssuerSig { get; set; }
     public ulong Nonce { get; set; }
 }
 
@@ -108,7 +108,7 @@ public static class DidRegistry
         var anchors = new List<WriterAnchor>();
         foreach (var log in receipt.Logs)
         {
-            if (Hex.ToAddress(log.Address) != registryAddr) continue;
+            if (log == null || Hex.ToAddress(log.Address) != registryAddr) continue;
             if (log.Topics.Count == 0 || !string.Equals(log.Topics[0], eventId, StringComparison.OrdinalIgnoreCase)) continue;
             if (log.Topics.Count != 2) throw new InvalidOperationException($"BatchSubtreesAnchoredByWriter has {log.Topics.Count} topics, want 2");
             var (dids, indexes, roots) = AbiCodec.DecodeWriterData(Hex.ToBytes(log.Data));
@@ -131,39 +131,79 @@ public static class DidRegistry
         return anchors;
     }
 
+    /// <summary>Whether <paramref name="account"/> holds <paramref name="role"/> now (latest block).</summary>
+    public static bool HasRole(IChainClient caller, string registry, string role, string account)
+    {
+        var data = AbiCodec.EncodeFunction("hasRole(bytes32,address)", AbiValue.Bytes32(Hex.Decode(role)), AbiValue.Address(account));
+        var output = caller.CallContract(Hex.ToAddress(registry), data);
+        if (output.Length != 32) throw new InvalidOperationException($"didcontract: hasRole returned {output.Length} bytes, want 32");
+        if (output.AsSpan(0, 31).IndexOfAnyExcept((byte)0) >= 0 || output[31] > 1)
+        {
+            throw new InvalidOperationException("didcontract: hasRole did not return a bool");
+        }
+        return output[31] == 1;
+    }
+
     public static byte[] EncodeCreateDid(CreateDidRequest req)
     {
-        if (!Hex.IsAddress(req.IssuerAddress)) throw new InvalidOperationException($"invalid issuer address: {req.IssuerAddress}");
-        if (Hex.Normalize(req.DocHash).Length != 64) throw new InvalidOperationException($"invalid docHash length: expected 64 hex chars (32 bytes), got {Hex.Normalize(req.DocHash).Length}");
-        if (Hex.Normalize(req.CapId).Length != 64) throw new InvalidOperationException($"invalid capID length: expected 64 hex chars (32 bytes), got {Hex.Normalize(req.CapId).Length}");
+        if (req == null) throw new InvalidOperationException("CreateDIDRequest is required");
+        if (!Hex.IsAddress(req.IssuerAddress)) throw Invalid($"invalid issuer address: {req.IssuerAddress}");
+        var sig = Required(req.IssuerSig);
+        var docHash = Bytes32(req.DocHash, "docHash");
+        var capId = Bytes32(req.CapId, "capID");
         return AbiCodec.EncodeFunction("createDID(address,uint8,bytes32,bytes32,uint8,bytes32,bytes32)",
             AbiValue.Address(req.IssuerAddress),
             AbiValue.Uint8(req.DidType),
-            AbiValue.Bytes32(Hex.ToBytes(req.DocHash)),
-            AbiValue.Bytes32(Hex.ToBytes(req.CapId)),
-            AbiValue.Uint8((byte)req.IssuerSig.V),
-            AbiValue.Bytes32(Hex.Pad32(req.IssuerSig.R)),
-            AbiValue.Bytes32(Hex.Pad32(req.IssuerSig.S)));
+            AbiValue.Bytes32(docHash),
+            AbiValue.Bytes32(capId),
+            AbiValue.Uint8((byte)sig.V),
+            AbiValue.Bytes32(Hex.Pad32(sig.R)),
+            AbiValue.Bytes32(Hex.Pad32(sig.S)));
     }
 
-    public static byte[] EncodeSetDocumentHash(SetDocumentHashRequest req) =>
-        AbiCodec.EncodeFunction("setDocumentHash(address,bytes32,bytes32,uint8,bytes32,bytes32)",
+    // Go passes the DID address where the ABI names the argument "signer"; kept, as the chain sees Go's bytes.
+    public static byte[] EncodeSetDocumentHash(SetDocumentHashRequest req)
+    {
+        if (req == null) throw new InvalidOperationException("SetDocumentHashRequest is required");
+        if (!Hex.IsAddress(req.DidAddress)) throw Invalid($"invalid did address: {req.DidAddress}");
+        var sig = Required(req.IssuerSig);
+        var docHash = Bytes32(req.DocHash, "docHash");
+        var capId = Bytes32(req.CapId, "capID");
+        return AbiCodec.EncodeFunction("setDocumentHash(address,bytes32,bytes32,uint8,bytes32,bytes32)",
             AbiValue.Address(req.DidAddress),
-            AbiValue.Bytes32(Hex.ToBytes(req.DocHash)),
-            AbiValue.Bytes32(Hex.ToBytes(req.CapId)),
-            AbiValue.Uint8((byte)req.IssuerSig.V),
-            AbiValue.Bytes32(Hex.Pad32(req.IssuerSig.R)),
-            AbiValue.Bytes32(Hex.Pad32(req.IssuerSig.S)));
+            AbiValue.Bytes32(docHash),
+            AbiValue.Bytes32(capId),
+            AbiValue.Uint8((byte)sig.V),
+            AbiValue.Bytes32(Hex.Pad32(sig.R)),
+            AbiValue.Bytes32(Hex.Pad32(sig.S)));
+    }
 
-    public static byte[] EncodeSetDocumentHashByIssuer(SetDocumentHashByIssuerRequest req) =>
-        AbiCodec.EncodeFunction("setDocumentHashByIssuer(address,bytes32)",
+    public static byte[] EncodeSetDocumentHashByIssuer(SetDocumentHashByIssuerRequest req)
+    {
+        if (req == null) throw new InvalidOperationException("SetDocumentHashByIssuerRequest is required");
+        if (!Hex.IsAddress(req.DidAddress)) throw Invalid($"invalid did address: {req.DidAddress}");
+        return AbiCodec.EncodeFunction("setDocumentHashByIssuer(address,bytes32)",
             AbiValue.Address(req.DidAddress),
-            AbiValue.Bytes32(Hex.ToBytes(req.DocHash)));
+            AbiValue.Bytes32(Bytes32(req.DocHash, "docHash")));
+    }
+
+    private static InvalidOperationException Invalid(string detail) => new("invalid request: " + detail);
+
+    private static IssuerSignature Required(IssuerSignature? sig) => sig ?? throw Invalid("issuer signature V, R, S are required");
+
+    private static byte[] Bytes32(string value, string name)
+    {
+        var length = value.StartsWith("0x", StringComparison.Ordinal) ? value.Length - 2 : value.Length;
+        if (length != 64) throw Invalid($"invalid {name} length: expected 64 hex chars (32 bytes), got {length}");
+        try { return Hex.Decode(value); }
+        catch (FormatException e) { throw new InvalidOperationException($"invalid {name}: {e.Message}", e); }
+    }
 }
 
 public sealed class DidRegistryContract
 {
     private readonly DidContractConfig _cfg;
+    private readonly EthRpcClient? _rpc;
 
     public DidRegistryContract(DidContractConfig cfg)
     {
@@ -171,16 +211,52 @@ public sealed class DidRegistryContract
         if (cfg.ChainId <= 0) throw new InvalidOperationException("chain ID must be greater than 0, it's required");
         if (cfg.GasLimit == 0) cfg.GasLimit = DidRegistry.DefaultGasLimit;
         _cfg = cfg;
+        // An unusable URL is no error here: transactions are built offline, only the reads need a node.
+        if (Uri.TryCreate(cfg.RpcUrl, UriKind.Absolute, out var url) && url.Scheme is "http" or "https")
+        {
+            _rpc = new EthRpcClient(cfg.RpcUrl);
+        }
     }
 
-    public SignedTransaction CreateDidTx(CreateDidRequest req, IDidSigner txSigner) =>
-        SignLegacy(DidRegistry.EncodeCreateDid(req), req.Nonce, txSigner);
+    /// <summary>getCapabilityEpoch(issuer) on the registry.</summary>
+    public ulong GetCapabilityEpoch(string signerAddr)
+    {
+        if (string.IsNullOrEmpty(signerAddr)) throw new InvalidOperationException("signer address is required");
+        var data = AbiCodec.EncodeFunction("getCapabilityEpoch(address)", AbiValue.Address(signerAddr));
+        var output = Rpc().CallContract(Hex.ToAddress(_cfg.ContractAddress), data);
+        if (output.Length < 32) throw new InvalidOperationException("contract call failed: contract returned no data");
+        var epoch = new BigInteger(output.AsSpan(0, 32), isUnsigned: true, isBigEndian: true);
+        return epoch <= ulong.MaxValue ? (ulong)epoch : throw new InvalidOperationException("contract call failed: epoch exceeds uint64");
+    }
 
-    public SignedTransaction SetDocumentHashTx(SetDocumentHashRequest req, IDidSigner txSigner) =>
-        SignLegacy(DidRegistry.EncodeSetDocumentHash(req), req.Nonce, txSigner);
+    /// <summary>The pending nonce of <paramref name="address"/>.</summary>
+    public ulong GetNonce(string address) => Rpc().PendingNonceAt(address);
 
-    public SignedTransaction SetDocumentHashByIssuerTx(SetDocumentHashByIssuerRequest req, IDidSigner txSigner) =>
-        SignLegacy(DidRegistry.EncodeSetDocumentHashByIssuer(req), req.Nonce, txSigner);
+    private EthRpcClient Rpc() =>
+        _rpc ?? throw new InvalidOperationException("RPC client is not initialized, please check RPC URL and try again");
+
+    public SignedTransaction CreateDidTx(CreateDidRequest req, IDidSigner txSigner)
+    {
+        RequireSigner(txSigner);
+        return SignLegacy(DidRegistry.EncodeCreateDid(req), req.Nonce, txSigner);
+    }
+
+    public SignedTransaction SetDocumentHashTx(SetDocumentHashRequest req, IDidSigner txSigner)
+    {
+        RequireSigner(txSigner);
+        return SignLegacy(DidRegistry.EncodeSetDocumentHash(req), req.Nonce, txSigner);
+    }
+
+    public SignedTransaction SetDocumentHashByIssuerTx(SetDocumentHashByIssuerRequest req, IDidSigner txSigner)
+    {
+        RequireSigner(txSigner);
+        return SignLegacy(DidRegistry.EncodeSetDocumentHashByIssuer(req), req.Nonce, txSigner);
+    }
+
+    private static void RequireSigner(IDidSigner txSigner)
+    {
+        if (txSigner == null) throw new InvalidOperationException("tx signer is required");
+    }
 
     private SignedTransaction SignLegacy(byte[] data, ulong nonce, IDidSigner signer)
     {

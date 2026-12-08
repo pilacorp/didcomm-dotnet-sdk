@@ -3,25 +3,20 @@ using System.IO;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using VDS.RDF;
 using VDS.RDF.JsonLd;
 using VDS.RDF.JsonLd.Syntax;
-using VDS.RDF.Parsing;
-using VDS.RDF.Writing;
 using Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 
 /// <summary>
 /// JSON-LD processing for the ecdsa-sd-2023 selective-disclosure cryptosuite,
-/// built on dotNetRDF (RDFC-1.0 / URDNA2015). Mirrors the Go
+/// expanding and compacting with dotNetRDF and doing RDF itself (Processor/Rdf.cs). Mirrors the Go
 /// credential/common/processor canonicalize_idmap.go primitives: expand,
 /// compact, toRDF N-Quads, and canonicalize with a blank-node id map.
 ///
 /// The id map returned here uses bare blank-node labels on both sides,
-/// e.g. "b0" =&gt; "c14n0" (dotNetRDF's RdfCanonicalizer reports input labels
-/// without the "_:" prefix as keys and canonical labels with it as values; we
-/// strip the prefix from the value).
+/// e.g. "b0" =&gt; "c14n0".
 /// </summary>
 public static class SdJsonLd
 {
@@ -29,7 +24,7 @@ public static class SdJsonLd
     // bundled W3C contexts offline). SafeMode makes dotNetRDF record a dropped term as a warning; Expand
     // turns that into a failure (lossless), matching the Go sdOptions SafeMode=true.
     private static JsonLdProcessorOptions Options(JToken? inlineDoc) =>
-        ContextBudget.NewOptions(inlineDoc, safeMode: true, nativeTypes: true);
+        ContextBudget.NewOptions(inlineDoc, safeMode: true);
 
     /// <summary>
     /// Expands a compact JSON-LD document (SafeMode: fails on undefined terms) and, like Go ExpandJSONLD,
@@ -87,51 +82,10 @@ public static class SdJsonLd
         return null;
     }
 
-    private const string Xsd = "http://www.w3.org/2001/XMLSchema#";
-
-    /// <summary>
-    /// json-gold's literal rules for native JSON values (node.go objectToRDF), applied to an expanded document
-    /// because dotNetRDF writes them differently (0.5 as "5.0E-001", 1e20 as an integer, big integers fail).
-    /// Every number goes through float64: integer iff it survives an int64 round trip, else "%1.15E" trimmed.
-    /// </summary>
-    internal static void NormalizeLiterals(JToken t)
-    {
-        if (t is JArray arr)
-        {
-            foreach (var e in arr) NormalizeLiterals(e);
-            return;
-        }
-        if (t is not JObject o) return;
-        var type = o["@type"]?.Type == JTokenType.String ? (string?)o["@type"] : null;
-        if (o["@value"] is JValue v && type != "@json")
-        {
-            if (v.Type == JTokenType.Boolean)
-            {
-                o["@value"] = (bool)v ? "true" : "false";
-                o["@type"] = type ?? Xsd + "boolean";
-            }
-            else if (v.Type is JTokenType.Integer or JTokenType.Float)
-            {
-                var d = ToFloat64(v.Value!);
-                var isInteger = d >= -9223372036854775808d && d < 9223372036854775808d && Math.Floor(d) == d;
-                o["@value"] = isInteger && type != Xsd + "double" ? ((long)d).ToString(CultureInfo.InvariantCulture) : CanonicalDouble(d);
-                o["@type"] = type ?? Xsd + (isInteger ? "integer" : "double");
-            }
-            return;
-        }
-        foreach (var p in o.Properties()) NormalizeLiterals(p.Value);
-    }
-
     /// <summary>A JSON number as Go's encoding/json reads it into float64 (nearest double, via its decimal text).</summary>
     internal static double ToFloat64(object number) => number is double d
         ? d
         : double.Parse(Convert.ToString(number, CultureInfo.InvariantCulture)!, NumberStyles.Float, CultureInfo.InvariantCulture);
-
-    private static readonly Regex CanonicalDoubleRe = new(@"(\d)0*E\+?(-)?0*(\d)");
-
-    // json-gold GetCanonicalDouble: %1.15E with the mantissa's trailing zeros, "+" and exponent padding removed.
-    private static string CanonicalDouble(double d) =>
-        CanonicalDoubleRe.Replace(d.ToString("E15", CultureInfo.InvariantCulture), "$1E$2$3");
 
     /// <summary>Parses JSON keeping date-like strings as strings (Newtonsoft's default turns them into dates).</summary>
     internal static JToken ParseJson(string json)
@@ -146,20 +100,18 @@ public static class SdJsonLd
 
     /// <summary>
     /// Converts a JSON-LD document to N-Quads (each ending in "\n"), in toRDF
-    /// order (not canonicalized). Accepts compact or expanded input.
+    /// order (not canonicalized). Accepts compact or expanded input. Lenient, as Go ToRDFNQuads.
     /// </summary>
-    public static List<string> ToRdfNQuads(JToken doc)
-    {
-        var store = ContextBudget.Guard("to rdf", () => ParseToStore(doc));
-        var sw = new System.IO.StringWriter();
-        new NQuadsWriter(NQuadsSyntax.Rdf11).Save(store, sw);
-        // dotNetRDF's N-Quads writer emits the redundant explicit datatype on
-        // simple string literals ("x"^^xsd:string); RDFC-1.0 canonical output and
-        // the JSON-LD reference serializers write the RDF 1.1 plain form ("x").
-        // Drop it so selection N-Quads match the canonicalized full-document ones.
-        var text = sw.ToString().Replace("^^<http://www.w3.org/2001/XMLSchema#string>", "");
-        return SplitNQuadsKeepNl(text);
-    }
+    public static List<string> ToRdfNQuads(JToken doc) => ToRdfNQuads(doc, strict: false);
+
+    internal static List<string> ToRdfNQuads(JToken doc, bool strict) => ContextBudget.Guard("to rdf",
+        () => ToQuads(doc, strict, rejectDropped: false).Select(Processor.NQuads.Serialize).ToList());
+
+    /// <summary>Go ToNQuads: sorted lines without URDNA2015 relabeling (canonical only with no blank nodes).</summary>
+    public static List<string> ToNQuads(JToken doc) => SortNQuads(ToRdfNQuads(doc));
+
+    /// <summary>A sorted copy of the lines.</summary>
+    public static List<string> SortNQuads(IEnumerable<string> nquads) => nquads.Order(StringComparer.Ordinal).ToList();
 
     /// <summary>
     /// Canonicalizes a JSON-LD document with RDFC-1.0 and returns the canonical
@@ -167,7 +119,7 @@ public static class SdJsonLd
     /// </summary>
     public static (List<string> NQuads, Dictionary<string, string> IdMap) CanonicalizeWithIdMap(JToken doc)
     {
-        return ContextBudget.Guard("canonicalize", () => CanonicalizeStore(ParseToStore(doc, rejectDropped: true)));
+        return ContextBudget.Guard("canonicalize", () => Normalize(ToQuads(doc, strict: true, rejectDropped: true)));
     }
 
     /// <summary>
@@ -175,13 +127,7 @@ public static class SdJsonLd
     /// </summary>
     public static (List<string> NQuads, Dictionary<string, string> IdMap) CanonicalizeNQuadsWithIdMap(IEnumerable<string> nquads)
     {
-        return ContextBudget.Guard("canonicalize", () =>
-        {
-            var store = new TripleStore();
-            using var reader = new StringReader(string.Concat(nquads));
-            new NQuadsParser(NQuadsSyntax.Rdf11).Load(store, reader);
-            return CanonicalizeStore(store);
-        });
+        return ContextBudget.Guard("canonicalize", () => Normalize(Processor.NQuads.Parse(string.Concat(nquads))));
     }
 
     /// <summary>
@@ -201,47 +147,17 @@ public static class SdJsonLd
         return System.Text.Encoding.UTF8.GetBytes(joined);
     }
 
-    // Go toRDFDataset (rejectDropped) / ToRDFNQuads: expand once, apply json-gold's literal rules, convert the
-    // expanded form. The text round trip keeps the old input handling (dates stay strings).
-    private static TripleStore ParseToStore(JToken doc, bool rejectDropped = false)
-    {
-        var expanded = Expand(ParseJson(doc.ToString()), rejectDropped);
-        NormalizeLiterals(expanded);
-        var store = new TripleStore();
-        using var reader = new StringReader(expanded.ToString(Formatting.None)); // expanding expanded input is a no-op
-        new JsonLdParser(Options(null)).Load(store, reader);
-        return store;
-    }
+    // Go toRDFDataset (rejectDropped) / ToRDFNQuads: expand once and convert the expanded form. The text round
+    // trip keeps the old input handling (dates stay strings).
+    private static List<Quad> ToQuads(JToken doc, bool strict, bool rejectDropped) =>
+        JsonLdToRdf.Convert(Expand(ParseJson(doc.ToString()), rejectDropped), strict);
 
-    private static (List<string>, Dictionary<string, string>) CanonicalizeStore(TripleStore store)
+    private static (List<string>, Dictionary<string, string>) Normalize(IReadOnlyList<Quad> quads)
     {
-        var result = BlankNodeWork.Normalize(store);
-        var idMap = new Dictionary<string, string>();
-        foreach (var kv in result.IssuedIdentifiersMap)
-        {
-            idMap[StripBnodePrefix(kv.Key)] = StripBnodePrefix(kv.Value);
-        }
-        return (SplitNQuadsKeepNl(result.SerializedNQuads), idMap);
+        var (lines, issued) = BlankNodeWork.Normalize(quads);
+        var idMap = issued.ToDictionary(kv => StripBnodePrefix(kv.Key), kv => StripBnodePrefix(kv.Value));
+        return (lines, idMap);
     }
 
     private static string StripBnodePrefix(string s) => s.StartsWith("_:") ? s.Substring(2) : s;
-
-    /// <summary>Splits a serialized N-Quads document into quads, keeping each trailing "\n".</summary>
-    internal static List<string> SplitNQuadsKeepNl(string s)
-    {
-        var outList = new List<string>();
-        if (string.IsNullOrEmpty(s))
-        {
-            return outList;
-        }
-        foreach (var part in s.Split('\n'))
-        {
-            if (part.Trim().Length == 0)
-            {
-                continue;
-            }
-            outList.Add(part + "\n");
-        }
-        return outList;
-    }
 }

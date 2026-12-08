@@ -1,25 +1,37 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Newtonsoft.Json.Linq;
 using Org.BouncyCastle.Asn1.Sec;
-using Org.BouncyCastle.Math;
+using Org.BouncyCastle.Crypto.Parameters;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
+using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.JsonMap;
 
 /// <summary>
-/// JSON-LD map with Go go-credential-sdk jsonmap parity for signing and verification.
+/// JSON-LD map with Go go-credential-sdk jsonmap parity for signing and verification: proof set, dispatch,
+/// ecdsa-rdfc-2019 and external signing here; the other suites in the partial files.
 /// </summary>
-public class JsonMap : Dictionary<string, object>
+public partial class JsonMap : Dictionary<string, object>
 {
     public const string JwtProof2020 = "JwtProof2020";
     public const string EcdsaSecp256k1Signature2019 = "EcdsaSecp256k1Signature2019";
     public const string DataIntegrityProof = "DataIntegrityProof";
     public const string ECDSARDFC2019 = "ecdsa-rdfc-2019";
+    public const string ECDSASD2023 = "ecdsa-sd-2023";
     public const string ECDSASECPKEY = "EcdsaSecp256k1VerificationKey2019";
+    public const string JsonWebSignature2020 = "JsonWebSignature2020";
+    public const string JsonWebKey2020 = "JsonWebKey2020";
+    public const string MultibaseBase58BtcPrefix = "z";
+
+    private const string ProofField = "proof";
+    private const string ContextField = "@context";
+    private const string CredentialsV2Context = "https://www.w3.org/ns/credentials/v2";
+    private const string DataIntegrityV2Context = "https://w3id.org/security/data-integrity/v2";
 
     public byte[] ToJSON()
     {
@@ -33,6 +45,8 @@ public class JsonMap : Dictionary<string, object>
         return JsonSerializer.Deserialize<Dictionary<string, object>>(json)
             ?? throw new InvalidOperationException("Failed to unmarshal JSONMap");
     }
+
+    // ------------------------------------------------------------------------------- ecdsa-rdfc-2019 signing
 
     /// <summary>
     /// LOW-LEVEL / EXPERT. Signs the document with a raw P-256 private-key hex,
@@ -53,408 +67,433 @@ public class JsonMap : Dictionary<string, object>
     /// the wrong verification method fails here instead of at the verifier.
     /// </summary>
     public void AddECDSAProof(string privateKeyHex, string verificationMethod, string proofPurpose, string didBaseUrl,
-        Org.BouncyCastle.Crypto.Parameters.ECPublicKeyParameters? vmPublicKey,
-        string? challenge = null, string? domain = null)
+        ECPublicKeyParameters? vmPublicKey, string? challenge = null, string? domain = null)
+        => AddECDSAProof(digest => P256Signer.Sign(digest, privateKeyHex), verificationMethod, proofPurpose,
+            vmPublicKey, challenge, domain);
+
+    /// <summary>
+    /// Adds an ecdsa-rdfc-2019 proof with a caller-supplied signer (HSM/KMS): <paramref name="sign"/> receives
+    /// the 32-byte digest, must not hash it again, and returns the 64-byte P-256 r||s.
+    /// </summary>
+    public void AddECDSAProof(Func<byte[], byte[]> sign, string verificationMethod, string proofPurpose,
+        ECPublicKeyParameters? vmPublicKey = null, string? challenge = null, string? domain = null)
     {
-        var proof = new Proof
+        RequireSigningArguments(sign, verificationMethod, proofPurpose);
+        RestoringContextOnFailure(() =>
         {
-            Type = DataIntegrityProof,
-            Created = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
-            VerificationMethod = verificationMethod,
-            ProofPurpose = proofPurpose,
-            Cryptosuite = ECDSARDFC2019,
-            // Bound into the signature: EcdsaProofConfig serializes challenge/domain,
-            // so they are part of the signed proof configuration (Data Integrity 3.2.5).
-            Challenge = string.IsNullOrEmpty(challenge) ? null : challenge,
-            Domain = string.IsNullOrEmpty(domain) ? null : domain
-        };
-        var hashData = EcdsaHashData(proof);
-        var signDigest = SHA256.HashData(hashData);
-        var signature = P256Signer.Sign(signDigest, privateKeyHex);
-        if (signature.Length != 64)
-        {
-            throw new InvalidOperationException(
-                $"ecdsa-rdfc-2019 expects a 64-byte P-256 signature (r||s) but got {signature.Length}");
-        }
-        if (vmPublicKey != null && !EcdsaRawVerifier.Verify(vmPublicKey, signDigest, signature))
-        {
-            throw new InvalidOperationException(
-                $"the signature does not verify against verification method '{verificationMethod}'; the signer does not hold that key");
-        }
-        proof.ProofValue = Multibase.EncodeBase58Btc(signature);
-        AppendProof(proof);
+            // The proof config is canonicalized against the document's @context, which must define the
+            // Data Integrity terms (VC 1.1 contexts don't).
+            EnsureDataIntegrityContext();
+            var proof = NewProof(DataIntegrityProof, verificationMethod, proofPurpose, challenge, domain);
+            proof.Cryptosuite = ECDSARDFC2019;
+            var digest = SHA256.HashData(EcdsaHashData(proof));
+            var signature = sign(digest);
+            if (signature.Length != 64)
+            {
+                throw new InvalidOperationException(
+                    $"ecdsa-rdfc-2019 expects a 64-byte P-256 signature (r||s) but got {signature.Length}");
+            }
+            SelfCheck(vmPublicKey, digest, signature, verificationMethod);
+            proof.ProofValue = Multibase.EncodeBase58Btc(signature);
+            AppendProof(proof);
+        });
     }
+
+    // ------------------------------------------------------------------------------- external signing
 
     public byte[] GetDocumentDigest() => DocumentDigest();
 
     public byte[] CreateProofSigning(byte[] docHash, Proof proof) => ProofHashData(docHash, proof);
 
-    public byte[] DocumentDigest()
-    {
-        var body = BodyWithoutProof();
-        var canonical = Canonicalizer.CanonicalizeWithoutProof(body);
-        return Canonicalizer.ComputeDigest(canonical);
-    }
-
-    // Legacy hex proofs (SDK &lt;= v1.7.0) were signed over the body canonicalized
-    // with string-typed scalars. Only the legacy verify path uses this; the
-    // modern ecdsa-rdfc-2019 path keeps DocumentDigest's spec-conformant typing.
-    private byte[] LegacyDocumentDigest()
-    {
-        var body = BodyWithoutProof();
-        var canonical = Canonicalizer.CanonicalizeWithoutProof(body, legacyStringScalars: true);
-        return Canonicalizer.ComputeDigest(canonical);
-    }
-
-    public void AddCustomProof(Proof proof)
-    {
-        if (proof == null)
-        {
-            throw new ArgumentNullException(nameof(proof));
-        }
-        AppendProof(proof);
-    }
+    /// <summary>SHA-256 of the strictly canonicalized document without its proof.</summary>
+    public byte[] DocumentDigest() => Canonicalizer.ComputeDigest(Canonicalizer.CanonicalizeWithoutProof(Nullable()));
 
     /// <summary>
-    /// Verifies every proof over HTTP, resolving DID documents from
-    /// <paramref name="didBaseUrl"/>.
+    /// The 64-byte hashData (proof configuration hash || document hash) for an externally signed proof.
+    /// The signer must sign SHA-256(hashData). Does not touch @context.
     /// </summary>
-    public bool VerifyProof(string didBaseUrl)
+    public byte[] ProofHashData(byte[] docHash, Proof proof)
     {
-        var resolver = new VerificationMethodResolver(didBaseUrl);
-        return VerifyProofInternal(did => resolver.ResolveDocumentAsync(did).GetAwaiter().GetResult());
-    }
-
-    /// <summary>
-    /// Verifies every proof using an injected DID document resolver. This is the
-    /// offline-capable path: the resolver never touches the network unless it is
-    /// an HTTP resolver, so a static/in-memory resolver verifies without any I/O.
-    /// </summary>
-    public bool VerifyProof(IDidDocumentResolver resolver)
-    {
-        if (resolver == null) throw new ArgumentNullException(nameof(resolver));
-        return VerifyProofInternal(resolver.ResolveDocument);
-    }
-
-    private bool VerifyProofInternal(Func<string, DidDocument> resolveDoc)
-    {
-        var proofs = RawProofList();
-        if (proofs.Count == 0)
-        {
-            throw new InvalidOperationException("JSONMap has no proof");
-        }
-        foreach (var raw in proofs)
-        {
-            var proof = ParseRawToProof(raw)!;
-            var did = DidFromVerificationMethod(proof.VerificationMethod);
-            var doc = resolveDoc(did);
-            if (!VerifyOneProofWithDoc(doc, proof))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private bool VerifyOneProofWithDoc(DidDocument doc, Proof proof)
-    {
-        var vmEntry = FindVmInDoc(doc, proof.VerificationMethod);
-        var pubKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vmEntry);
-        if (proof.Type == EcdsaSecp256k1Signature2019 || proof.Type == ECDSASECPKEY)
-        {
-            return VerifyEcdsaSecp256k1Proof(doc, vmEntry, pubKey, proof);
-        }
-        if (proof.Type == DataIntegrityProof && proof.Cryptosuite == ECDSARDFC2019)
-        {
-            if (!VerifyEcdsaRdfc(pubKey, proof))
-            {
-                return false;
-            }
-            StrictPurposeCheck.Enforce(doc, vmEntry, proof.ProofPurpose, proof.Created);
-            return true;
-        }
-        throw new NotSupportedException($"Unsupported proof type: {proof.Type}");
-    }
-
-    private static VerificationMethodEntry FindVmInDoc(DidDocument doc, string vmUrl)
-    {
-        foreach (var vm in doc.VerificationMethod)
-        {
-            if (vm.Id == vmUrl)
-            {
-                return vm;
-            }
-        }
-        throw new InvalidOperationException($"Verification method '{vmUrl}' not found in DID document");
-    }
-
-    private bool VerifyEcdsaRdfc(Org.BouncyCastle.Crypto.Parameters.ECPublicKeyParameters publicKey, Proof proof)
-    {
-        if (proof.ProofValue != null && proof.ProofValue.StartsWith('z'))
-        {
-            var signature = Multibase.DecodeBase58Btc(proof.ProofValue);
-            if (signature.Length != 64)
-            {
-                return false;
-            }
-            var hashData = EcdsaHashData(proof);
-            var digest = SHA256.HashData(hashData);
-            return EcdsaRawVerifier.Verify(publicKey, digest, signature);
-        }
-        var legacyDoc = LegacyDocumentDigest();
-        var hexKey = publicKey.Q.GetEncoded(false);
-        return EcdsaVerifier.VerifySignature(
-            Convert.ToHexString(hexKey).ToLowerInvariant(),
-            proof.ProofValue!,
-            legacyDoc);
-    }
-
-    private bool VerifyEcdsaSecp256k1Proof(DidDocument doc, VerificationMethodEntry vmEntry,
-        Org.BouncyCastle.Crypto.Parameters.ECPublicKeyParameters publicKey, Proof proof)
-    {
-        if (string.IsNullOrEmpty(proof.Jws))
-        {
-            throw new InvalidOperationException($"{EcdsaSecp256k1Signature2019}: malformed detached JWS");
-        }
-        var parts = JwsDetached.SplitDetachedJws(proof.Jws)
-            ?? throw new InvalidOperationException($"{EcdsaSecp256k1Signature2019}: malformed detached JWS");
-        var alg = JwsDetached.AlgFromEncodedHeader(parts[0]);
-        if (alg != JwsDetached.AlgEs256K)
-        {
-            throw new InvalidOperationException($"{EcdsaSecp256k1Signature2019}: jws alg must be {JwsDetached.AlgEs256K}, got {alg}");
-        }
-        if (VerificationMethodKeyKindExtensions.FromEntry(vmEntry) != VerificationMethodKeyKind.Secp256k1)
-        {
-            throw new InvalidOperationException($"{EcdsaSecp256k1Signature2019}: verification method does not hold a secp256k1 key");
-        }
-        var hashData = EcdsaHashData(proof);
-        var signingInput = JwsDetached.SigningInput(parts[0], hashData);
-        var digest = SHA256.HashData(signingInput);
-        var signature = JwsDetached.DecodeCanonicalSignature(parts[1]);
-        if (signature.Length == 65)
-        {
-            signature = signature[..64];
-        }
-        if (signature.Length != 64)
-        {
-            throw new InvalidOperationException($"{EcdsaSecp256k1Signature2019}: jws signature is {signature.Length} bytes, want 64");
-        }
-        var curve = SecNamedCurves.GetByName("secp256k1");
-        var halfN = curve.N.ShiftRight(1);
-        var s = new BigInteger(1, signature, 32, 32);
-        if (s.CompareTo(halfN) > 0)
-        {
-            throw new InvalidOperationException($"{EcdsaSecp256k1Signature2019}: jws signature is not low-S");
-        }
-        if (!EcdsaRawVerifier.Verify(publicKey, digest, signature))
-        {
-            return false;
-        }
-        StrictPurposeCheck.Enforce(doc, vmEntry, proof.ProofPurpose, proof.Created);
-        return true;
-    }
-
-    private static string DidFromVerificationMethod(string verificationMethodUrl)
-    {
-        var hashIndex = verificationMethodUrl.IndexOf('#');
-        if (hashIndex <= 0)
-        {
-            throw new InvalidOperationException($"verification method {verificationMethodUrl} is not a DID URL");
-        }
-        return verificationMethodUrl[..hashIndex];
-    }
-
-    private byte[] EcdsaHashData(Proof proof)
-    {
-        var docHash = DocumentDigest();
-        return ProofHashData(docHash, proof);
-    }
-
-    private byte[] ProofHashData(byte[] docHash, Proof proof)
-    {
+        ArgumentNullException.ThrowIfNull(docHash);
+        ArgumentNullException.ThrowIfNull(proof);
         if (docHash.Length != 32)
         {
             throw new ArgumentException("document digest must be 32 bytes");
         }
-        var cfg = EcdsaProofConfig(proof);
-        var cfgCanonical = Canonicalizer.CanonicalizeWithoutProof(cfg);
-        var cfgHash = Canonicalizer.ComputeDigest(cfgCanonical);
-        var hashData = new byte[64];
-        Array.Copy(cfgHash, 0, hashData, 0, 32);
-        Array.Copy(docHash, 0, hashData, 32, 32);
-        return hashData;
+        var config = SdJsonLd.Canonicalize(ToJObject(ProofConfig(proof)));
+        return [.. Canonicalizer.ComputeDigest(config), .. docHash];
     }
 
-    private Dictionary<string, object> EcdsaProofConfig(Proof proof)
+    public void AddCustomProof(Proof proof)
     {
-        // Proof configuration (Data Integrity 3.2.5): the proof object with the
-        // signature field removed, plus the unsecured document's @context. The
-        // keys are the JSON-LD property names (lowercase), matching the Go SDK's
-        // proof.ToMap() so the canonicalized bytes are identical across SDKs.
-        var cfg = SerializeProof(proof);
-        var sigField = proof.Type == EcdsaSecp256k1Signature2019 ? "jws" : "proofValue";
-        cfg.Remove(sigField);
-        cfg["@context"] = this.TryGetValue("@context", out var ctx) ? ctx : new object();
-        return cfg;
+        ArgumentNullException.ThrowIfNull(proof);
+        AppendProof(proof);
     }
 
-    private Dictionary<string, object> BodyWithoutProof()
+    /// <summary>
+    /// Verifies one ecdsa-rdfc-2019 proof against the document as it stands, before it is attached.
+    /// Throws when it does not verify. The document is not modified.
+    /// </summary>
+    public void VerifyDetachedProof(IDidDocumentResolver resolver, Proof proof)
     {
-        var body = new Dictionary<string, object>();
-        foreach (var kvp in this)
+        ArgumentNullException.ThrowIfNull(resolver);
+        ArgumentNullException.ThrowIfNull(proof);
+        if (proof.Type != DataIntegrityProof || proof.Cryptosuite != ECDSARDFC2019)
         {
-            if (kvp.Key != "proof")
-            {
-                body[kvp.Key] = kvp.Value;
-            }
+            var suite = string.IsNullOrEmpty(proof.Cryptosuite) ? proof.Type : $"{proof.Type}/{proof.Cryptosuite}";
+            throw new InvalidOperationException(
+                $"a {suite} proof cannot be checked before it is attached; only {DataIntegrityProof}/{ECDSARDFC2019} can");
         }
-        return body;
+        if (!VerifyOneProof(resolver.ResolveDocument, proof))
+        {
+            throw new InvalidOperationException(
+                $"the proof does not verify against verification method \"{proof.VerificationMethod}\"; it was signed by another key or over data other than this document");
+        }
     }
 
-    private void AppendProof(Proof proof)
-    {
-        var merged = new List<Proof>();
-        foreach (var raw in RawProofList())
-        {
-            merged.Add(ParseRawToProof(raw)!);
-        }
-        merged.Add(proof);
-        this["proof"] = SerializeProofs(merged);
-    }
+    // ------------------------------------------------------------------------------- legacy digests
 
-    private List<object> RawProofList()
-    {
-        if (!TryGetValue("proof", out var proofObj) || proofObj == null)
-        {
-            return new List<object>();
-        }
-        if (proofObj is JsonElement el)
-        {
-            if (el.ValueKind == JsonValueKind.Array)
-            {
-                return el.EnumerateArray().Select(e => (object)e).ToList();
-            }
-            return new List<object> { el };
-        }
-        if (proofObj is List<object> list)
-        {
-            return list;
-        }
-        return new List<object> { proofObj };
-    }
+    /// <summary>The digest legacy hex and JsonWebSignature2020 proofs sign: the body only, no proof option.</summary>
+    public byte[] LegacyHexCanonicalize() => Canonicalizer.ComputeDigest(
+        Canonicalizer.CanonicalizeWithoutProof(Nullable(), legacyStringScalars: true));
 
-    private static object SerializeProofs(List<Proof> proofs)
-    {
-        var maps = proofs.Select(SerializeProof).ToList();
-        return maps.Count == 1 ? maps[0] : maps;
-    }
+    /// <summary>As <see cref="LegacyHexCanonicalize"/> but including the proof (the hash of non-multibase credentials).</summary>
+    public byte[] CanonicalizeFull() => Canonicalizer.ComputeDigest(Canonicalizer.CanonicalizeDocument(Nullable()));
 
-    private static Dictionary<string, object> SerializeProof(Proof proof)
-    {
-        var d = new Dictionary<string, object>
-        {
-            ["type"] = proof.Type,
-            ["created"] = proof.Created,
-            ["verificationMethod"] = proof.VerificationMethod,
-            ["proofPurpose"] = proof.ProofPurpose
-        };
-        if (!string.IsNullOrEmpty(proof.ProofValue))
-        {
-            d["proofValue"] = proof.ProofValue;
-        }
-        if (!string.IsNullOrEmpty(proof.Jws))
-        {
-            d["jws"] = proof.Jws;
-        }
-        if (!string.IsNullOrEmpty(proof.Cryptosuite))
-        {
-            d["cryptosuite"] = proof.Cryptosuite;
-        }
-        if (!string.IsNullOrEmpty(proof.Challenge))
-        {
-            d["challenge"] = proof.Challenge;
-        }
-        if (!string.IsNullOrEmpty(proof.Domain))
-        {
-            d["domain"] = proof.Domain;
-        }
-        return d;
-    }
-
-    public static Proof? ParseRawToProof(object proof)
-    {
-        Dictionary<string, object>? proofMap = null;
-        if (proof is Dictionary<string, object> dict)
-        {
-            proofMap = dict;
-        }
-        else if (proof is JsonElement jsonElement)
-        {
-            proofMap = JsonSerializer.Deserialize<Dictionary<string, object>>(jsonElement.GetRawText());
-        }
-        if (proofMap == null)
-        {
-            return null;
-        }
-        var result = new Proof();
-        if (proofMap.TryGetValue("type", out var type) && type != null)
-        {
-            result.Type = type.ToString() ?? "";
-        }
-        if (proofMap.TryGetValue("created", out var created) && created != null)
-        {
-            result.Created = created.ToString() ?? "";
-        }
-        if (proofMap.TryGetValue("proofPurpose", out var purpose) && purpose != null)
-        {
-            result.ProofPurpose = purpose.ToString() ?? "";
-        }
-        if (proofMap.TryGetValue("verificationMethod", out var vm) && vm != null)
-        {
-            result.VerificationMethod = vm.ToString() ?? "";
-        }
-        if (proofMap.TryGetValue("proofValue", out var pv) && pv != null)
-        {
-            result.ProofValue = pv.ToString();
-        }
-        if (proofMap.TryGetValue("jws", out var jws) && jws != null)
-        {
-            result.Jws = jws.ToString();
-        }
-        if (proofMap.TryGetValue("cryptosuite", out var cs) && cs != null)
-        {
-            result.Cryptosuite = cs.ToString();
-        }
-        if (proofMap.TryGetValue("challenge", out var ch) && ch != null)
-        {
-            result.Challenge = ch.ToString();
-        }
-        if (proofMap.TryGetValue("domain", out var dm) && dm != null)
-        {
-            result.Domain = dm.ToString();
-        }
-        return result;
-    }
+    /// <summary>
+    /// The JSON-LD credential hash (Go JSONCredential.Hash): the whole document, proof included, strictly
+    /// canonicalized when the first proof is multibase, otherwise <see cref="CanonicalizeFull"/> so digests
+    /// already anchored on chain do not change.
+    /// </summary>
+    public byte[] CredentialDigest() => HasMultibaseProof()
+        ? Canonicalizer.ComputeDigest(SdJsonLd.Canonicalize(ToJObject(this)))
+        : CanonicalizeFull();
 
     /// <summary>Canonical document digest (alias for DocumentDigest).</summary>
     public byte[] Canonicalize() => DocumentDigest();
 
+    // ------------------------------------------------------------------------------- verification
+
     /// <summary>
-    /// Returns the parsed proofs attached to the document (empty when unsigned).
-    /// Used by presentation verification to enforce challenge/domain on every
-    /// verified proof after the signature check.
+    /// Verifies the proofs over HTTP, resolving DID documents from <paramref name="didBaseUrl"/>.
     /// </summary>
-    public List<Proof> Proofs()
+    public bool VerifyProof(string didBaseUrl, string? targetVerificationMethod = null)
     {
-        var result = new List<Proof>();
-        foreach (var raw in RawProofList())
+        var resolver = new VerificationMethodResolver(didBaseUrl);
+        return VerifyProofs(did => resolver.ResolveDocumentAsync(did).GetAwaiter().GetResult(), targetVerificationMethod);
+    }
+
+    /// <summary>
+    /// Verifies using an injected DID document resolver (offline-capable). Without
+    /// <paramref name="targetVerificationMethod"/> every proof must verify; with it only the first proof naming
+    /// exactly that verification method is checked. Does not bind the signer to issuer or holder.
+    /// </summary>
+    public bool VerifyProof(IDidDocumentResolver resolver, string? targetVerificationMethod = null)
+    {
+        ArgumentNullException.ThrowIfNull(resolver);
+        return VerifyProofs(resolver.ResolveDocument, targetVerificationMethod);
+    }
+
+    private bool VerifyProofs(Func<string, DidDocument> resolve, string? targetVm)
+    {
+        var proofs = Proofs();
+        if (proofs.Count == 0)
         {
-            var p = ParseRawToProof(raw);
-            if (p != null)
-            {
-                result.Add(p);
-            }
+            throw new InvalidOperationException("credential has no proof");
         }
-        return result;
+        if (!string.IsNullOrEmpty(targetVm))
+        {
+            var target = proofs.FirstOrDefault(p => p.VerificationMethod == targetVm)
+                ?? throw new InvalidOperationException($"no proof found for verification method \"{targetVm}\"");
+            return VerifyOneProof(resolve, target);
+        }
+        return proofs.All(p => VerifyOneProof(resolve, p));
+    }
+
+    private bool VerifyOneProof(Func<string, DidDocument> resolve, Proof proof)
+    {
+        // The DID comes from the proof's own verification method: never from issuer/holder, and no key is ever
+        // taken from the proof (both enabled a real forgery, Go #89).
+        var doc = resolve(SignerDid(proof));
+        return (proof.Type, proof.Cryptosuite) switch
+        {
+            (JwtProof2020, _) => VerifyJwtProof2020(doc, proof),
+            (EcdsaSecp256k1Signature2019, _) => VerifySecp256k1(doc, proof),
+            (DataIntegrityProof, ECDSARDFC2019) => VerifyEcdsaRdfc(doc, proof),
+            (DataIntegrityProof, ECDSASD2023) => VerifyEcdsaSd(doc, proof),
+            (JsonWebSignature2020, _) => VerifyJws(doc, proof),
+            _ => throw new NotSupportedException($"unsupported proof type: {proof.Type}"),
+        };
+    }
+
+    /// <summary>
+    /// The DID that signed <paramref name="proof"/>: what an issuer/holder binding must compare. A JwtProof2020
+    /// proof may name its verification method only in the JWS kid.
+    /// </summary>
+    public string SignerDid(Proof proof)
+    {
+        var vm = proof.VerificationMethod;
+        if (proof.Type == JwtProof2020 && !vm.StartsWith("did:", StringComparison.Ordinal))
+        {
+            vm = JwtProofVerificationMethod() ?? vm;
+        }
+        return DidFromVerificationMethod(vm);
+    }
+
+    internal static string DidFromVerificationMethod(string verificationMethodUrl)
+    {
+        if (!verificationMethodUrl.StartsWith("did:", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"proof verificationMethod \"{verificationMethodUrl}\" is not a DID URL; it must name a key in the signer's DID document");
+        }
+        var hash = verificationMethodUrl.IndexOf('#');
+        return hash > 0 ? verificationMethodUrl[..hash] : verificationMethodUrl;
+    }
+
+    private static VerificationMethodEntry FindVm(DidDocument doc, string vmUrl) =>
+        (string.IsNullOrEmpty(vmUrl) ? null : doc.VerificationMethod?.FirstOrDefault(vm => vm.Id == vmUrl))
+        ?? throw new InvalidOperationException($"verification method '{vmUrl}' not found in DID '{doc.Id}' document");
+
+    // P-256 JWKs are decoded here, on-curve check included: VerificationMethodMaterial asks BouncyCastle for the
+    // curve by a name it does not know ("P-256") and dereferences null.
+    private static ECPublicKeyParameters VmPublicKey(VerificationMethodEntry vm)
+    {
+        if (vm.PublicKeyJwk is not { Kty: "EC", Crv: "P-256" } jwk)
+        {
+            return VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
+        }
+        var x = JwsDetached.DecodeSegment(jwk.X);
+        var y = JwsDetached.DecodeSegment(jwk.Y);
+        if (x.Length > 32 || y.Length > 32)
+        {
+            throw new InvalidOperationException("jwk P-256: coordinates must be at most 32 bytes");
+        }
+        var point = new byte[65];
+        point[0] = 4;
+        x.CopyTo(point, 33 - x.Length);
+        y.CopyTo(point, 65 - y.Length);
+        return EcdsaRawVerifier.PublicKeyFromHex(Convert.ToHexString(point), "secp256r1");
+    }
+
+    private bool VerifyEcdsaRdfc(DidDocument doc, Proof proof)
+    {
+        var vm = FindVm(doc, proof.VerificationMethod);
+        var publicKey = VmPublicKey(vm);
+        var value = proof.ProofValue ?? "";
+        bool ok;
+        if (value.StartsWith(MultibaseBase58BtcPrefix, StringComparison.Ordinal))
+        {
+            if (!IsCurve(publicKey, "secp256r1"))
+            {
+                throw new InvalidOperationException(
+                    $"ecdsa-rdfc-2019: verification method \"{proof.VerificationMethod}\" does not use P-256, but this SDK supports P-256 only");
+            }
+            var signature = Multibase.DecodeBase58Btc(value);
+            var digest = SHA256.HashData(EcdsaHashData(proof));
+            if (signature.Length != 64)
+            {
+                throw new InvalidOperationException(
+                    $"ecdsa-rdfc-2019 proofValue decodes to {signature.Length} bytes, want 64 (r||s)");
+            }
+            ok = EcdsaRawVerifier.Verify(publicKey, digest, signature);
+        }
+        else
+        {
+            // Legacy hex proofs (SDK <= v1.7.0): the body only, on the key's own curve.
+            ok = EcdsaRawVerifier.VerifyHex(publicKey, value, LegacyHexCanonicalize());
+        }
+        if (!ok)
+        {
+            return false;
+        }
+        StrictPurposeCheck.Enforce(doc, vm, proof.ProofPurpose, proof.Created);
+        return true;
+    }
+
+    // ------------------------------------------------------------------------------- proof set
+
+    /// <summary>
+    /// Returns the parsed proofs attached to the document (empty when unsigned), in document order.
+    /// An entry that is not an object is an error.
+    /// </summary>
+    public List<Proof> Proofs() => RawProofList().Select(ParseRawToProof).ToList();
+
+    public static Proof ParseRawToProof(object proof)
+    {
+        var element = ToElement(proof);
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidOperationException($"invalid proof format: expected an object, got {element.ValueKind}");
+        }
+        // As a Go map: the last duplicate of a key wins.
+        return Proof.FromMap(element.EnumerateObject().GroupBy(x => x.Name)
+            .Select(g => KeyValuePair.Create(g.Key, (object)g.Last().Value.Clone())));
+    }
+
+    /// <summary>True when the first proof carries a multibase proofValue ("z" or "u"), not a legacy hex one.</summary>
+    public bool HasMultibaseProof()
+    {
+        var first = RawProofList().FirstOrDefault();
+        if (first == null || ToElement(first) is not { ValueKind: JsonValueKind.Object } o
+            || !o.TryGetProperty("proofValue", out var v) || v.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+        var value = v.GetString()!;
+        return value.StartsWith('z') || value.StartsWith('u');
+    }
+
+    /// <summary>The DID of an issuer or holder value: a non-empty string, or an object with a non-empty string id.</summary>
+    public static string? DidFromField(object? value)
+    {
+        if (value == null)
+        {
+            return null;
+        }
+        var e = ToElement(value);
+        if (e.ValueKind == JsonValueKind.Object && !e.TryGetProperty("id", out e))
+        {
+            return null;
+        }
+        return e.ValueKind == JsonValueKind.String && e.GetString() is { Length: > 0 } did ? did : null;
+    }
+
+    private List<object> RawProofList()
+    {
+        if (!TryGetValue(ProofField, out var proof) || proof == null)
+        {
+            return new List<object>();
+        }
+        return proof switch
+        {
+            JsonElement { ValueKind: JsonValueKind.Null } => new List<object>(),
+            JsonElement { ValueKind: JsonValueKind.Array } a => a.EnumerateArray().Select(e => (object)e).ToList(),
+            IEnumerable<object> list => list.ToList(),
+            _ => new List<object> { proof },
+        };
+    }
+
+    // Existing entries are kept exactly as they are; one proof is an object, several an array.
+    private void AppendProof(Proof proof)
+    {
+        var list = RawProofList();
+        list.Add(proof.ToMap());
+        this[ProofField] = list.Count == 1 ? list[0] : list;
+    }
+
+    // ------------------------------------------------------------------------------- helpers
+
+    private static void RequireSigningArguments(object? signer, string verificationMethod, string proofPurpose)
+    {
+        ArgumentNullException.ThrowIfNull(signer);
+        if (string.IsNullOrEmpty(verificationMethod))
+        {
+            throw new ArgumentException("verification method is required", nameof(verificationMethod));
+        }
+        if (string.IsNullOrEmpty(proofPurpose))
+        {
+            throw new ArgumentException("proof purpose is required", nameof(proofPurpose));
+        }
+    }
+
+    private static Proof NewProof(string type, string verificationMethod, string proofPurpose,
+        string? challenge = null, string? domain = null) => new()
+    {
+        Type = type,
+        Created = Rfc3339.FormatUtcSeconds(DateTimeOffset.UtcNow),
+        VerificationMethod = verificationMethod,
+        ProofPurpose = proofPurpose,
+        Challenge = string.IsNullOrEmpty(challenge) ? null : challenge,
+        Domain = domain,
+    };
+
+    private static void SelfCheck(ECPublicKeyParameters? vmPublicKey, byte[] digest, byte[] signature, string vm)
+    {
+        if (vmPublicKey != null && !EcdsaRawVerifier.Verify(vmPublicKey, digest, signature))
+        {
+            throw new InvalidOperationException(
+                $"the signature does not verify against verification method '{vm}'; the signer does not hold that key");
+        }
+    }
+
+    private static bool IsCurve(ECPublicKeyParameters key, string name) =>
+        key.Parameters.N.Equals(SecNamedCurves.GetByName(name).N);
+
+    private byte[] EcdsaHashData(Proof proof) => ProofHashData(DocumentDigest(), proof);
+
+    private static string SignatureField(string proofType) =>
+        proofType == EcdsaSecp256k1Signature2019 ? "jws" : "proofValue";
+
+    // Data Integrity 3.2.5: the whole proof object with only the signature field removed, plus the document's
+    // @context, whatever the proof itself carries.
+    private Dictionary<string, object> ProofConfig(Proof proof)
+    {
+        var context = ContextElement()
+            ?? throw new InvalidOperationException("document is missing the @context needed to canonicalize the proof configuration");
+        var config = proof.ToMap();
+        config.Remove(SignatureField(proof.Type));
+        config[ContextField] = context;
+        return config;
+    }
+
+    private Dictionary<string, object?> Nullable() => this.ToDictionary(kv => kv.Key, kv => (object?)kv.Value);
+
+    private static JsonElement ToElement(object value) =>
+        value is JsonElement e ? e : JsonSerializer.SerializeToElement(value);
+
+    // Dates stay strings (Newtonsoft's default would rewrite them).
+    private static JObject ToJObject(Dictionary<string, object> map) =>
+        (JObject)SdJsonLd.ParseJson(JsonSerializer.Serialize(map));
+
+    private JObject BodyJObject()
+    {
+        var body = new Dictionary<string, object>(this);
+        body.Remove(ProofField);
+        return ToJObject(body);
+    }
+
+    private JsonElement? ContextElement() =>
+        TryGetValue(ContextField, out var c) && c != null && ToElement(c) is { ValueKind: not JsonValueKind.Null } e
+            ? e
+            : null;
+
+    private static List<object> ContextEntries(JsonElement context) =>
+        (context.ValueKind == JsonValueKind.Array ? context.EnumerateArray().ToList() : new List<JsonElement> { context })
+        .Select(e => e.ValueKind == JsonValueKind.String ? (object)e.GetString()! : e)
+        .ToList();
+
+    private void EnsureDataIntegrityContext()
+    {
+        var context = ContextElement();
+        if (context == null)
+        {
+            this[ContextField] = new List<object> { DataIntegrityV2Context };
+            return;
+        }
+        var entries = ContextEntries(context.Value);
+        if (entries.Any(e => e is CredentialsV2Context or DataIntegrityV2Context)
+            || context.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Array or JsonValueKind.Object))
+        {
+            return;
+        }
+        entries.Add(DataIntegrityV2Context);
+        this[ContextField] = entries;
+    }
+
+    // Signing adds a context before it knows whether it will succeed.
+    private void RestoringContextOnFailure(Action sign)
+    {
+        var had = TryGetValue(ContextField, out var previous);
+        try
+        {
+            sign();
+        }
+        catch
+        {
+            if (had) this[ContextField] = previous!;
+            else Remove(ContextField);
+            throw;
+        }
     }
 }

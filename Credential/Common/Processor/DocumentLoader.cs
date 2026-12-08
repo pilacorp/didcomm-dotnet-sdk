@@ -78,8 +78,25 @@ public static class ContextFetcher
                 Cache[key] = entry;
             }
         }
-        return (new RemoteDocument { DocumentUrl = entry.DocumentUrl, Document = entry.Doc.DeepClone() }, entry.Size);
+        var documentUrl = RefersToAnotherContext(entry.Doc) ? entry.DocumentUrl : null;
+        return (new RemoteDocument { DocumentUrl = documentUrl, Document = entry.Doc.DeepClone() }, entry.Size);
     }
+
+    /// <summary>One bounded, SSRF-guarded fetch of a JSON document, not cached (credential schemas).</summary>
+    internal static JToken FetchJson(Uri uri)
+    {
+        try { return Fetch(uri).Doc; }
+        catch (Exception e) { throw new InvalidOperationException("remote document could not be loaded", e); }
+    }
+
+    // dotNetRDF compares the URL a protected term came from, so credentials/v2 followed by data-integrity/v2,
+    // which define DataIntegrityProof identically, fails as a redefinition (json-gold accepts it). A context
+    // gets a document URL only when it has a reference that must be resolved against it.
+    // ponytail: such a context still cannot repeat a protected term of another one.
+    internal static bool RefersToAnotherContext(JToken doc) => doc is JContainer container
+        && container.DescendantsAndSelf().OfType<JProperty>().Any(p => p.Name == "@import"
+            || p.Name == "@context" && (p.Value.Type == JTokenType.String
+                || p.Value is JArray a && a.Any(item => item.Type == JTokenType.String)));
 
     private static Cached Fetch(Uri uri)
     {
@@ -261,7 +278,9 @@ public sealed class ContextBudget
         {
             if ((Bytes += data.Length) > MaxContextBytesPerOperation) throw new ContextOverflowException();
             // Parsed fresh per load, so the library can never mutate a shared context.
-            return new RemoteDocument { DocumentUrl = uri, Document = JToken.Parse(Encoding.UTF8.GetString(data)) };
+            var bundled = JToken.Parse(Encoding.UTF8.GetString(data));
+            var documentUrl = ContextFetcher.RefersToAnotherContext(bundled) ? uri : null;
+            return new RemoteDocument { DocumentUrl = documentUrl, Document = bundled };
         }
         if (++Loads > MaxContextLoads || DateTime.UtcNow > Deadline) throw new ContextOverflowException();
         var (doc, size) = ContextFetcher.Load(uri);
@@ -275,7 +294,7 @@ public sealed class ContextBudget
     /// Options for one operation: a fresh budget as the loader. When <paramref name="inlineDoc"/> is given its own
     /// contexts go on that budget before the library processes them.
     /// </summary>
-    public static JsonLdProcessorOptions NewOptions(JToken? inlineDoc, bool safeMode = false, bool nativeTypes = false)
+    public static JsonLdProcessorOptions NewOptions(JToken? inlineDoc, bool safeMode = false)
     {
         var budget = new ContextBudget();
         if (inlineDoc != null)
@@ -287,7 +306,6 @@ public sealed class ContextBudget
         {
             ProcessingMode = JsonLdProcessingMode.JsonLd11,
             SafeMode = safeMode,
-            UseNativeTypes = nativeTypes,
             DocumentLoader = budget.Load,
         };
     }

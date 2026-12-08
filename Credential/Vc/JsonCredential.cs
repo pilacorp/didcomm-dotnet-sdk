@@ -1,283 +1,244 @@
-using System.Text;
-using System.Text.Json;
+using System.Security.Cryptography;
 using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
+using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
-using Pila.CredentialSdk.DidComm.Credential.Vc;
 using JsonMapType = Pila.CredentialSdk.DidComm.Credential.Common.JsonMap.JsonMap;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vc;
 
 /// <summary>
-/// JSON-LD Verifiable Credential implementation.
+/// JSON-LD Verifiable Credential with embedded proofs (Go vc.JSONCredential).
 /// </summary>
 public class JsonCredential : ICredential
 {
-    private JsonMapType _jsonMap;
-    private string _verificationMethod;
+    private readonly CredentialData _data;
 
-    private JsonCredential(Dictionary<string, object> credentialData, string verificationMethod)
-    {
-        _jsonMap = new JsonMapType();
-        foreach (var kvp in credentialData)
-        {
-            _jsonMap[kvp.Key] = kvp.Value;
-        }
-        _verificationMethod = verificationMethod;
-    }
+    internal JsonCredential(CredentialData data) => _data = data;
 
     /// <summary>
     /// Creates a new JSON credential from CredentialContents.
     /// </summary>
     public static JsonCredential NewJsonCredential(CredentialContents vcc, params CredentialOpt[] opts)
     {
-        var options = Credential.GetOptions(opts);
-
-        var credentialData = CredentialHelper.SerializeCredentialContents(vcc);
-
-        var credential = new JsonCredential(credentialData, options.VerificationMethodKey);
-
-        // Execute options if needed
-        credential.ExecuteOptions(opts);
-
+        var credential = new JsonCredential(CredentialHelper.SerializeCredentialContents(vcc));
+        credential.ExecuteOptions(Credential.GetOptions(opts));
         return credential;
     }
 
     /// <summary>
-    /// Parses a JSON credential from raw JSON bytes.
+    /// Parses a JSON credential from raw JSON bytes. Verifies nothing unless an option asks.
     /// </summary>
     public static JsonCredential ParseJsonCredential(byte[] rawJson, params CredentialOpt[] opts)
     {
-        var options = Credential.GetOptions(opts);
-
-        if (rawJson == null || rawJson.Length == 0)
+        if (rawJson == null || CredentialHelper.TryParseObject(rawJson) is not { } members)
         {
-            throw new ArgumentException("JSON string is empty");
+            throw new ArgumentException("invalid JSON format");
         }
+        var data = CredentialHelper.ToData(members);
+        CredentialHelper.RequireCredentialProperties(data);
 
-        var jsonString = Encoding.UTF8.GetString(rawJson);
-        var credentialData = JsonSerializer.Deserialize<Dictionary<string, object>>(jsonString, new JsonSerializerOptions
-        {
-            PropertyNameCaseInsensitive = true
-        });
-
-        if (credentialData == null)
-        {
-            throw new ArgumentException("Failed to parse JSON credential");
-        }
-
-        var credential = new JsonCredential(credentialData, options.VerificationMethodKey);
-
-        // Execute options if needed
-        credential.ExecuteOptions(opts);
-
+        var credential = new JsonCredential(data);
+        credential.ExecuteOptions(Credential.GetOptions(opts));
         return credential;
     }
 
     /// <summary>
-    /// LOW-LEVEL / EXPERT. Adds a P-256 ecdsa-rdfc-2019 proof with a raw
-    /// private-key hex. The verification method is <c>issuer#verificationMethodKey</c>,
-    /// resolved through <see cref="CredentialOptions.Resolver"/> when one is set,
-    /// and the suite is fixed to ecdsa-rdfc-2019 regardless of the key's kind.
-    /// Prefer <see cref="AddProofByKey"/>, which resolves the signing VM for the
-    /// issuer, selects the proof suite by the resolved key's kind, binds the
-    /// signer to that key, and honours offline mode.
+    /// Signs with a raw P-256 private-key hex (ecdsa-rdfc-2019). For a secp256k1 verification method use
+    /// <see cref="AddProofByProvider"/> or <see cref="AddProofByKey"/>.
     /// </summary>
-    public void AddProof(string privateKeyHex, params CredentialOpt[] opts)
+    public void AddProof(string privateKeyHex, params CredentialOpt[] opts) =>
+        AddProofByProvider(P256Provider.FromHex(privateKeyHex), opts);
+
+    /// <summary>
+    /// Adds a proof signed by <paramref name="signer"/>, bound to the method
+    /// <see cref="CredentialOpts.WithVerificationMethodKey"/> pins, or by default the issuer's only method / latest
+    /// active assertionMethod one. The suite follows that key: P-256 gives ecdsa-rdfc-2019, secp256k1 gives
+    /// EcdsaSecp256k1Signature2019. Signing needs a resolver.
+    /// </summary>
+    public void AddProofByProvider(ISignerProvider signer, params CredentialOpt[] opts)
     {
-        var options = Credential.GetOptions(opts);
-
-        if (!_jsonMap.TryGetValue("issuer", out var issuerObj) || issuerObj == null)
-        {
-            throw new InvalidOperationException("Issuer is required to add proof");
-        }
-
-        var issuer = issuerObj.ToString()!;
-        var vmKey = string.IsNullOrEmpty(options.VerificationMethodKey) ? _verificationMethod : options.VerificationMethodKey;
-        var verificationMethod = $"{issuer}#{vmKey}";
-        if (options.Resolver != null)
-        {
-            verificationMethod = ResolveSigningVm.Resolve(issuer, "assertionMethod", vmKey, options.Resolver).Url;
-        }
-
-        // Use JsonMap to add proof
-        _jsonMap.AddECDSAProof(privateKeyHex, verificationMethod, "assertionMethod", options.DidBaseUrl);
+        ArgumentNullException.ThrowIfNull(signer);
+        Sign(_ => signer, opts);
     }
 
     /// <summary>
-    /// HIGH-LEVEL issuance. Resolves the signing verification method for the
-    /// credential's issuer (DID + assertionMethod + key) through the configured
-    /// resolver, selects the proof suite from the resolved key's kind
-    /// (P-256 =&gt; DataIntegrityProof / ecdsa-rdfc-2019), binds the signer to that
-    /// key, signs, and returns the serialized credential. The caller supplies
-    /// only the private key and options (resolver / offline / verificationMethodKey);
-    /// it never picks a verification-method id, a proof purpose or a suite.
-    /// Mirrors Go <c>vc.JSONCredential.AddProofByProvider</c>.
+    /// As <see cref="AddProofByProvider"/> with an in-memory private key on whichever curve the verification method
+    /// uses, returning the serialized credential.
     /// </summary>
-    /// <returns>The serialized credential (with its proof attached).</returns>
     public object AddProofByKey(string privateKeyHex, params CredentialOpt[] opts)
     {
         if (string.IsNullOrEmpty(privateKeyHex))
         {
             throw new ArgumentException("private key is required", nameof(privateKeyHex));
         }
-
-        var options = Credential.GetOptions(opts);
-
-        if (!_jsonMap.TryGetValue("issuer", out var issuerObj) || issuerObj == null)
-        {
-            throw new InvalidOperationException("Issuer is required to add proof");
-        }
-
-        var issuer = issuerObj.ToString()!;
-        var vmKey = string.IsNullOrEmpty(options.VerificationMethodKey) ? _verificationMethod : options.VerificationMethodKey;
-
-        // A resolver is required at signing time: the suite is chosen from the
-        // resolved VM's key type. Offline mode forbids falling back to HTTP.
-        var resolver = options.Resolver;
-        if (resolver == null)
-        {
-            if (options.IsOffline)
-            {
-                throw new InvalidOperationException(
-                    "offline signing requires an injected resolver (use WithResolver)");
-            }
-            resolver = new VerificationMethodResolver(options.DidBaseUrl);
-        }
-
-        var signingVm = ResolveSigningVm.Resolve(issuer, "assertionMethod", vmKey, resolver);
-        var kind = VerificationMethodKeyKindExtensions.FromEntry(signingVm.Vm);
-        switch (kind)
-        {
-            case VerificationMethodKeyKind.P256:
-                var vmPub = VerificationMethodMaterial.EcPublicKeyFromEntry(signingVm.Vm);
-                _jsonMap.AddECDSAProof(privateKeyHex, signingVm.Url, "assertionMethod", options.DidBaseUrl, vmPub);
-                break;
-            case VerificationMethodKeyKind.Secp256k1:
-                throw new NotSupportedException(
-                    "secp256k1 EcdsaSecp256k1Signature2019 linked-data signing is not implemented in the .NET SDK yet; " +
-                    "sign with a P-256 (ecdsa-rdfc-2019) verification method, or supply a secp256k1 detached-JWS signer. " +
-                    "secp256k1 proofs can still be verified.");
-            default:
-                throw new NotSupportedException(
-                    $"verification method '{signingVm.Url}' has an unsupported key type");
-        }
-
+        Sign(kind => kind == VerificationMethodKeyKind.Secp256k1
+            ? new DefaultProvider(privateKeyHex)
+            : P256Provider.FromHex(privateKeyHex), opts);
         return Serialize();
     }
 
-    /// <summary>
-    /// Gets the signing input (canonicalized document without proof).
-    /// </summary>
-    public byte[] GetSigningInput()
+    private void Sign(Func<VerificationMethodKeyKind, ISignerProvider> signerFor, CredentialOpt[] opts)
     {
-        return _jsonMap.GetDocumentDigest();
-    }
+        var options = PrepareSigning(opts);
+        var (vm, kind) = ResolveSigningMethod(options);
+        var suite = JsonMapType.SigningSuiteForKey(kind);
+        var publicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
+        var signer = signerFor(kind);
 
-    public byte[] CreateProofSigning(byte[] docHash, Proof proof)
-    {
-        return _jsonMap.CreateProofSigning(docHash, proof);
-    }
-
-    /// <summary>
-    /// Adds a custom proof to the credential.
-    /// </summary>
-    public void AddCustomProof(Proof proof, params CredentialOpt[] opts)
-    {
-        if (proof == null)
+        if (suite == JsonMapType.EcdsaSecp256k1Signature2019)
         {
-            throw new ArgumentNullException(nameof(proof));
-        }
-
-        if (string.IsNullOrEmpty(proof.ProofValue) && string.IsNullOrEmpty(proof.Jws))
-        {
-            throw new ArgumentException("Proof must have either proofValue or jws");
-        }
-
-        // Use JsonMap to add custom proof
-        _jsonMap.AddCustomProof(proof);
-    }
-
-    /// <summary>
-    /// Verifies the credential proof.
-    /// </summary>
-    public void Verify(params CredentialOpt[] opts)
-    {
-        VerifyInternal(Credential.GetOptions(opts));
-    }
-
-    /// <summary>
-    /// Verifies the proof honouring the injected resolver and offline mode:
-    /// an injected resolver is used directly (no network); offline mode without a
-    /// resolver is refused; otherwise DID documents are resolved over HTTP.
-    /// </summary>
-    private void VerifyInternal(CredentialOptions options)
-    {
-        bool isValid;
-        if (options.Resolver != null)
-        {
-            isValid = _jsonMap.VerifyProof(options.Resolver);
-        }
-        else if (options.IsOffline)
-        {
-            throw new InvalidOperationException(
-                "offline verification requires an injected resolver (use WithResolver)");
+            _data.AddEcdsaSecp256k1Proof(signer.Sign, vm.Id, "assertionMethod", publicKey);
         }
         else
         {
-            isValid = _jsonMap.VerifyProof(options.DidBaseUrl);
-        }
-
-        if (!isValid)
-        {
-            throw new InvalidOperationException("Proof verification failed");
+            _data.AddECDSAProof(signer.Sign, vm.Id, "assertionMethod", publicKey);
         }
     }
 
-    /// <summary>
-    /// Serializes the credential to a dictionary.
-    /// </summary>
-    public object Serialize()
+    // Proofs are appended, so "replace" has no meaning here; content checks run before the signer is called.
+    internal CredentialOptions PrepareSigning(CredentialOpt[] opts)
     {
-        if (!_jsonMap.ContainsKey("proof"))
+        var options = Credential.GetOptions(opts);
+        RefuseReplaceProof(options);
+        options.IsVerifyProof = false;
+        ExecuteOptions(options);
+        return options;
+    }
+
+    private static void RefuseReplaceProof(CredentialOptions options)
+    {
+        if (options.IsReplaceProof)
         {
-            throw new InvalidOperationException("Credential must have proof before serialization");
+            throw new InvalidOperationException(
+                "WithReplaceProof does not apply to JSON-LD: proofs are appended to the proof set, not replaced; " +
+                "build a new credential without the proof to re-sign");
+        }
+    }
+
+    internal (VerificationMethodEntry Vm, VerificationMethodKeyKind Kind) ResolveSigningMethod(CredentialOptions options)
+    {
+        var issuer = JsonMapType.DidFromField(_data.GetValueOrDefault("issuer"))
+            ?? throw new InvalidOperationException("issuer is missing or invalid");
+        var vm = ResolveSigningVm.Resolve(issuer, "assertionMethod", options.VerificationMethodKey,
+            options.RequireResolver("signing")).Vm;
+        var kind = VerificationMethodKeyKindExtensions.FromEntry(vm);
+        return kind == VerificationMethodKeyKind.Unknown
+            ? throw new InvalidOperationException($"verification method \"{vm.Id}\" has an unrecognized key type")
+            : (vm, kind);
+    }
+
+    internal CredentialData Data => _data;
+
+    /// <summary>SHA-256 of the canonicalized document without its proof.</summary>
+    public byte[] GetSigningInput() => _data.DocumentDigest();
+
+    /// <summary>
+    /// The 32-byte digest an external signer signs for <paramref name="proof"/> (do not hash it again), from the
+    /// <see cref="GetSigningInput"/> digest and the proof options.
+    /// </summary>
+    public byte[] CreateProofSigning(byte[] docHash, Proof proof) => SHA256.HashData(_data.ProofHashData(docHash, proof));
+
+    /// <summary>
+    /// Attaches a proof signed outside the SDK. With <see cref="CredentialOpts.WithVerifyProof"/> an
+    /// ecdsa-rdfc-2019 proof is checked before it is attached; without it nothing about the signature is checked.
+    /// This call adds no @context.
+    /// </summary>
+    public void AddCustomProof(Proof proof, params CredentialOpt[] opts)
+    {
+        ArgumentNullException.ThrowIfNull(proof);
+        var options = Credential.GetOptions(opts);
+        RefuseReplaceProof(options);
+
+        if (proof is { Type: JsonMapType.DataIntegrityProof, Cryptosuite: JsonMapType.ECDSARDFC2019 }
+            && proof.ProofValue?.StartsWith(JsonMapType.MultibaseBase58BtcPrefix, StringComparison.Ordinal) != true)
+        {
+            throw new ArgumentException("proofValue must be multibase base58btc (\"z\" prefix); hex proofs are no longer issued");
+        }
+        if (options.VerificationMethodKey.Length > 0)
+        {
+            throw new InvalidOperationException(
+                "WithVerificationMethodKey cannot be applied by AddCustomProof: set proof.VerificationMethod on the proof you sign");
         }
 
-        return _jsonMap.ToMap();
+        if (options.IsVerifyProof)
+        {
+            _data.VerifyDetachedProof(options.RequireResolver(), proof);
+        }
+        options.IsVerifyProof = false;
+        ExecuteOptions(options);
+
+        _data.AddCustomProof(proof);
+    }
+
+    /// <summary>
+    /// Verifies every proof (or the one <see cref="CredentialOpts.WithProofVerificationMethod"/> selects) and
+    /// requires each of them to be signed by the issuer.
+    /// </summary>
+    public void Verify(params CredentialOpt[] opts)
+    {
+        var options = Credential.GetOptions(opts);
+        options.IsVerifyProof = true;
+        ExecuteOptions(options);
+    }
+
+    public object Serialize()
+    {
+        RequireProof("serialization");
+        return _data.ToMap();
+    }
+
+    public string Hash()
+    {
+        RequireProof("hashing");
+        return Convert.ToHexString(_data.CredentialDigest()).ToLowerInvariant();
+    }
+
+    private void RequireProof(string operation)
+    {
+        if (_data.GetValueOrDefault("proof") == null)
+        {
+            throw new InvalidOperationException($"credential must have proof before {operation}");
+        }
     }
 
     /// <summary>
     /// Gets the credential contents as JSON bytes.
     /// </summary>
-    public byte[] GetContents()
-    {
-        return _jsonMap.ToJSON();
-    }
+    public byte[] GetContents() => CredentialHelper.GoJson(CredentialHelper.Model(_data));
 
-    /// <summary>
-    /// Gets the credential type.
-    /// </summary>
-    public new string GetType()
-    {
-        return "JSON";
-    }
+    public new string GetType() => "JSON";
 
-    /// <summary>
-    /// Executes credential options (internal).
-    /// </summary>
-    public void ExecuteOptions(params CredentialOpt[] opts)
-    {
-        var options = Credential.GetOptions(opts);
+    public object? ExtractField(string path) => CredentialHelper.ExtractField(_data, path);
 
-        if (options.IsValidateSchema)
+    internal void ExecuteOptions(CredentialOptions options) =>
+        CredentialHelper.RunChecks(_data, options, () => VerifyProofs(options));
+
+    private void VerifyProofs(CredentialOptions options)
+    {
+        var target = options.ProofVerificationMethod;
+        if (!_data.VerifyProof(options.RequireResolver(), target))
         {
-            throw new NotImplementedException("Schema validation is not implemented yet.");
+            throw new InvalidOperationException("invalid proof");
         }
 
-        if (options.IsVerifyProof)
+        // Go's JSON-LD Verify does not bind the signer to `issuer`, so any DID holder can
+        // sign a document that names another issuer and it passes (reference: "do not copy").
+        // Require the binding: every verified proof's signer DID must equal the issuer DID.
+        var issuer = JsonMapType.DidFromField(_data.GetValueOrDefault("issuer"))
+            ?? throw new InvalidOperationException("credential has no issuer to bind the proof to");
+        var proofs = _data.Proofs();
+        if (!string.IsNullOrEmpty(target))
         {
-            VerifyInternal(options);
+            proofs = [proofs.First(p => p.VerificationMethod == target)];
+        }
+        foreach (var proof in proofs)
+        {
+            var signer = _data.SignerDid(proof);
+            if (signer != issuer)
+            {
+                throw new InvalidOperationException(
+                    $"proof signer DID \"{signer}\" does not match credential issuer \"{issuer}\"");
+            }
         }
     }
 }
-

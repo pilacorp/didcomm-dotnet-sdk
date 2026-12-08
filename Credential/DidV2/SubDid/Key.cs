@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using Org.BouncyCastle.Asn1.Sec;
-using Org.BouncyCastle.Crypto.Parameters;
 using Pila.CredentialSdk.DidComm.Credential.DidV2;
 using BcBigInt = Org.BouncyCastle.Math.BigInteger;
 
@@ -15,7 +14,9 @@ public static class SubDidKey
 
     public static DidKeyPair DeriveSubDidKey(string rootPrivateKeyHex, string subId)
     {
-        var root = Hex.Decode(rootPrivateKeyHex);
+        byte[] root;
+        try { root = Hex.Decode(rootPrivateKeyHex); }
+        catch (FormatException) { root = []; }
         if (root.Length != 32) throw new InvalidOperationException("subdid: root private key must be 32 bytes of hex");
         var rootScalar = new BcBigInt(1, root);
         var secpN = SecNamedCurves.GetByName("secp256k1").N;
@@ -25,25 +26,7 @@ public static class SubDidKey
         }
         var id = SubDidDocument.ParseSubId(subId);
         var okm = HKDF.DeriveKey(HashAlgorithmName.SHA256, root, KdfLength, Encoding.UTF8.GetBytes(KdfSalt), Encoding.UTF8.GetBytes(KdfInfoPrefix + id));
-        var child = ReduceToP256Scalar(okm);
-        var secpCurve = SecNamedCurves.GetByName("secp256k1");
-        var secpDomain = new ECDomainParameters(secpCurve.Curve, secpCurve.G, secpCurve.N, secpCurve.H);
-        var secpPub = secpDomain.G.Multiply(new BcBigInt(1, child)).Normalize().GetEncoded(true);
-        var p256Curve = SecNamedCurves.GetByName("secp256r1") ?? SecNamedCurves.GetByName("prime256v1");
-        var p256Domain = new ECDomainParameters(p256Curve!.Curve, p256Curve.G, p256Curve.N, p256Curve.H);
-        var p256Pub = p256Domain.G.Multiply(new BcBigInt(1, child)).Normalize().GetEncoded(false);
-        var pubHex = Hex.ToHex(secpPub);
-        return new DidKeyPair
-        {
-            PrivateKeyHex = Hex.ToHex(child),
-            PublicKeyHex = pubHex,
-            Address = EthCrypto.AddressFromPublicKeyHex(pubHex),
-            P256PublicKeyXy = new P256Xy
-            {
-                X = Convert.ToHexString(p256Pub.AsSpan(1, 32).ToArray()).ToLowerInvariant(),
-                Y = Convert.ToHexString(p256Pub.AsSpan(33, 32).ToArray()).ToLowerInvariant()
-            }
-        };
+        return DidKeys.FromScalar(ReduceToP256Scalar(okm), withP256: true);
     }
 
     private static byte[] ReduceToP256Scalar(byte[] okm)

@@ -31,8 +31,11 @@ public static class P256Signer
         var signer = new ECDsaSigner();
         signer.Init(true, priv);
         var rs = signer.GenerateSignature(digest32);
+        // Go p256_provider.go always returns low-S; BouncyCastle does not, so fold s > n/2 to n - s
+        // (verifiers such as @noble/curves reject high-S). All callers rely on this.
+        var sValue = rs[1].CompareTo(curve.N.ShiftRight(1)) > 0 ? curve.N.Subtract(rs[1]) : rs[1];
         var r = rs[0].ToByteArrayUnsigned();
-        var s = rs[1].ToByteArrayUnsigned();
+        var s = sValue.ToByteArrayUnsigned();
         var outBytes = new byte[64];
         Buffer.BlockCopy(r, 0, outBytes, 32 - r.Length, r.Length);
         Buffer.BlockCopy(s, 0, outBytes, 64 - s.Length, s.Length);

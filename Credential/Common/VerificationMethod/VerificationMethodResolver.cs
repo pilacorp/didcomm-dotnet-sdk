@@ -1,11 +1,8 @@
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Crypto.Parameters;
-using Org.BouncyCastle.Math;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
-using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
@@ -17,21 +14,20 @@ public class VerificationMethodResolver : IDidDocumentResolver
     // SSRF response-size cap: a DID document is small; refuse oversized bodies.
     private const int MaxResponseBytes = 1 * 1024 * 1024;
 
+    // Auto-redirects are off so a resolver response cannot bounce the client onto an internal host.
+    private static readonly HttpClient DefaultHttpClient =
+        new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
+
     private readonly string _baseUrl;
     private readonly bool _allowPrivateHosts;
     private readonly HttpClient _httpClient;
 
-    public VerificationMethodResolver(string baseUrl, bool allowPrivateHosts = false)
+    /// <param name="httpClient">Replaces the default transport (10 s timeout, no redirects); null keeps it.</param>
+    public VerificationMethodResolver(string baseUrl, bool allowPrivateHosts = false, HttpClient? httpClient = null)
     {
         _baseUrl = baseUrl;
         _allowPrivateHosts = allowPrivateHosts;
-        // Disable auto-redirects so a resolver response cannot bounce the client
-        // onto an internal host; cap the overall request time.
-        var handler = new HttpClientHandler { AllowAutoRedirect = false };
-        _httpClient = new HttpClient(handler)
-        {
-            Timeout = TimeSpan.FromSeconds(10)
-        };
+        _httpClient = httpClient ?? DefaultHttpClient;
     }
 
     /// <summary>
@@ -58,7 +54,7 @@ public class VerificationMethodResolver : IDidDocumentResolver
         var doc = await ResolveToDocAsync(did);
 
         // Find matching verification method
-        foreach (var vm in doc.VerificationMethod)
+        foreach (var vm in doc.VerificationMethod ?? [])
         {
             if (vm.Id == verificationMethodUrl)
             {
@@ -94,33 +90,13 @@ public class VerificationMethodResolver : IDidDocumentResolver
 
     public Task<DidDocument> ResolveDocumentAsync(string did) => ResolveToDocAsync(did);
 
-    public async Task<ECPublicKeyParameters> EcPublicKeyFromEntryAsync(VerificationMethodEntry vm)
-    {
-        if (vm.PublicKeyJwk != null)
-        {
-            return JwkToPublicKey(vm.PublicKeyJwk);
-        }
-        if (!string.IsNullOrEmpty(vm.PublicKeyMultibase))
-        {
-            return Multikey.PublicKeyFromMultibase(vm.PublicKeyMultibase);
-        }
-        if (!string.IsNullOrEmpty(vm.PublicKeyHex))
-        {
-            if (VerificationMethodKeyKindExtensions.FromEntry(vm) != VerificationMethodKeyKind.Secp256k1)
-            {
-                throw new InvalidOperationException(
-                    $"publicKeyHex is only valid for secp256k1 verification methods, got type {vm.Type}");
-            }
-            var hex = Util.Util.RemoveHexPrefix(vm.PublicKeyHex);
-            return EcdsaRawVerifier.PublicKeyFromHex(hex, "secp256k1");
-        }
-        throw new InvalidOperationException($"No public key in verification method {vm.Id}");
-    }
+    public Task<ECPublicKeyParameters> EcPublicKeyFromEntryAsync(VerificationMethodEntry vm) =>
+        Task.FromResult(VerificationMethodMaterial.EcPublicKeyFromEntry(vm));
 
     private async Task<VerificationMethodEntry> FindInDocAsync(string did, string verificationMethodUrl)
     {
         var doc = await ResolveToDocAsync(did);
-        foreach (var vm in doc.VerificationMethod)
+        foreach (var vm in doc.VerificationMethod ?? [])
         {
             if (vm.Id == verificationMethodUrl)
             {
@@ -128,27 +104,6 @@ public class VerificationMethodResolver : IDidDocumentResolver
             }
         }
         throw new InvalidOperationException($"Verification method '{verificationMethodUrl}' not found in DID document");
-    }
-
-    private ECPublicKeyParameters JwkToPublicKey(Jwk jwk)
-    {
-        if (jwk.Kty != "EC")
-        {
-            throw new NotSupportedException($"Unsupported key type: {jwk.Kty}");
-        }
-        var curveName = jwk.Crv switch
-        {
-            "secp256k1" => "secp256k1",
-            "P-256" => "P-256",
-            _ => throw new NotSupportedException($"Unsupported curve: {jwk.Crv}")
-        };
-        var xBytes = Base64UrlDecode(jwk.X);
-        var yBytes = Base64UrlDecode(jwk.Y);
-        var curve = SecNamedCurves.GetByName(curveName)
-            ?? SecNamedCurves.GetByName("prime256v1");
-        var domain = new ECDomainParameters(curve!.Curve, curve.G, curve.N, curve.H);
-        var point = curve.Curve.CreatePoint(new BigInteger(1, xBytes), new BigInteger(1, yBytes));
-        return new ECPublicKeyParameters("EC", point, domain);
     }
 
     /// <summary>
@@ -159,7 +114,7 @@ public class VerificationMethodResolver : IDidDocumentResolver
         // Resolve DID document
         var doc = await ResolveToDocAsync(issuer);
 
-        if (doc.VerificationMethod.Count > 0)
+        if (doc.VerificationMethod?.Count > 0)
         {
             var vm = doc.VerificationMethod[0];
 
@@ -187,18 +142,21 @@ public class VerificationMethodResolver : IDidDocumentResolver
     /// </summary>
     private async Task<DidDocument> ResolveToDocAsync(string did)
     {
-        // Construct and encode API URL (the DID is escaped into the path, so it
-        // cannot alter the host), then validate the target before any request.
-        var encodedDid = Uri.EscapeDataString(did);
-        var apiUrl = $"{_baseUrl.TrimEnd('/')}/{encodedDid}";
+        if (string.IsNullOrEmpty(did))
+        {
+            throw new InvalidOperationException("did is empty");
+        }
+        // The DID is escaped into the path, so it cannot alter the host; validate the target before any request.
+        var apiUrl = $"{_baseUrl.TrimEnd('/')}/{PathEscape(did)}";
         ResolverGuard.ValidateUrl(apiUrl, _allowPrivateHosts);
 
-        // Perform HTTP GET request. Auto-redirects are disabled on the handler,
-        // so a 3xx here is a failure rather than a bounce to another host.
-        var response = await _httpClient.GetAsync(apiUrl, HttpCompletionOption.ResponseHeadersRead);
-        if (!response.IsSuccessStatusCode)
+        // HttpClient.Timeout stops at the headers under ResponseHeadersRead; one deadline covers the body too.
+        using var cts = new CancellationTokenSource(_httpClient.Timeout);
+        using var response = await _httpClient.GetAsync(apiUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token)
+            .ConfigureAwait(false);
+        if (response.StatusCode != System.Net.HttpStatusCode.OK)
         {
-            throw new HttpRequestException($"DID resolver API returned non-200 status: {response.StatusCode}");
+            throw new HttpRequestException($"DID resolver API returned non-200 status: {(int)response.StatusCode}");
         }
 
         // Read and parse response, capping the body size (SSRF/DoS guard).
@@ -206,28 +164,22 @@ public class VerificationMethodResolver : IDidDocumentResolver
         {
             throw new InvalidOperationException($"DID resolver response too large: {len} bytes");
         }
-        var json = await ReadCappedAsync(response);
-        var doc = JsonSerializer.Deserialize<DidDocument>(json, new JsonSerializerOptions
-        {
-            PropertyNameCaseInsensitive = true
-        });
-
-        if (doc == null)
-        {
-            throw new InvalidOperationException("Failed to parse DID document JSON");
-        }
-
-        return doc;
+        return DidDocument.Parse(await ReadCappedAsync(response, cts.Token).ConfigureAwait(false));
     }
 
-    private static async Task<string> ReadCappedAsync(HttpResponseMessage response)
+    // Go url.PathEscape: unlike Uri.EscapeDataString it leaves : @ & = + $ as they are.
+    private static string PathEscape(string segment) => Uri.EscapeDataString(segment)
+        .Replace("%3A", ":").Replace("%40", "@").Replace("%26", "&")
+        .Replace("%3D", "=").Replace("%2B", "+").Replace("%24", "$");
+
+    private static async Task<string> ReadCappedAsync(HttpResponseMessage response, CancellationToken token)
     {
-        await using var stream = await response.Content.ReadAsStreamAsync();
+        await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         var buffer = new byte[MaxResponseBytes + 1];
         var total = 0;
         int read;
         while (total < buffer.Length
-               && (read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total))) > 0)
+               && (read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), token).ConfigureAwait(false)) > 0)
         {
             total += read;
         }
@@ -241,30 +193,14 @@ public class VerificationMethodResolver : IDidDocumentResolver
     /// <summary>
     /// Converts a JWK to hex format for secp256k1 keys.
     /// </summary>
-    private string JwkToHex(Jwk jwk)
+    private static string JwkToHex(Jwk jwk)
     {
-        if (jwk.Kty != "EC")
-        {
-            throw new NotSupportedException($"Unsupported key type: {jwk.Kty}");
-        }
-
         if (jwk.Crv != "secp256k1")
         {
             throw new NotSupportedException($"Unsupported curve: {jwk.Crv}");
         }
-
-        // Decode base64url encoded coordinates
-        var xBytes = Base64UrlDecode(jwk.X);
-        var yBytes = Base64UrlDecode(jwk.Y);
-
-        // Convert to uncompressed format (0x04 + x + y)
-        var uncompressed = new byte[65];
-        uncompressed[0] = 0x04;
-        Array.Copy(xBytes, 0, uncompressed, 1, 32);
-        Array.Copy(yBytes, 0, uncompressed, 33, 32);
-
-        // Return as hex string
-        return Convert.ToHexString(uncompressed).ToLowerInvariant();
+        var publicKey = VerificationMethodMaterial.EcPublicKeyFromJwk(jwk);
+        return Convert.ToHexString(publicKey.Q.GetEncoded(false)).ToLowerInvariant();
     }
 
     /// <summary>
@@ -302,6 +238,16 @@ public class Jwk
 
     [JsonPropertyName("y")]
     public string Y { get; set; } = string.Empty;
+
+    /// <summary>RSA modulus, base64url.</summary>
+    [JsonPropertyName("n")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? N { get; set; }
+
+    /// <summary>RSA public exponent, base64url.</summary>
+    [JsonPropertyName("e")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? E { get; set; }
 }
 
 /// <summary>
@@ -368,5 +314,30 @@ public class DidDocument
 
     [JsonPropertyName("didDocumentMetadata")]
     public Dictionary<string, object>? DidDocumentMetadata { get; set; }
+
+    private static readonly JsonSerializerOptions ParseOptions = new() { PropertyNameCaseInsensitive = true };
+
+    /// <summary>
+    /// Reads a resolved DID document as Go does: @context must be a string array, relationships must be string
+    /// references and "revoked" must be an RFC 3339 time. Null members read as empty.
+    /// </summary>
+    public static DidDocument Parse(string json)
+    {
+        var doc = JsonSerializer.Deserialize<DidDocument>(json, ParseOptions)
+                  ?? throw new InvalidOperationException("Failed to parse DID document JSON");
+        doc.Context ??= new();
+        doc.Id ??= string.Empty;
+        doc.VerificationMethod = (doc.VerificationMethod ?? new()).Select(vm => vm ?? new()).ToList();
+        foreach (var vm in doc.VerificationMethod ?? [])
+        {
+            vm.Id ??= string.Empty;
+            vm.Type ??= string.Empty;
+            if (vm.Revoked != null && !Util.Rfc3339.TryParse(vm.Revoked, out _))
+            {
+                throw new InvalidOperationException($"invalid revoked time '{vm.Revoked}' on verification method '{vm.Id}'");
+            }
+        }
+        return doc;
+    }
 }
 

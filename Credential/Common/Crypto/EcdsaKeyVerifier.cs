@@ -24,6 +24,11 @@ public static class EcdsaKeyVerifier
             var privKeyBytes = Convert.FromHexString(privKeyHex);
             var pubKeyBytes = Convert.FromHexString(pubKeyHex);
 
+            if (privKeyBytes.Length != 32)
+            {
+                throw new ArgumentException("private key must be 32 bytes");
+            }
+
             // Create secp256k1 curve parameters
             var curve = SecNamedCurves.GetByName("secp256k1");
             var domainParams = new ECDomainParameters(curve.Curve, curve.G, curve.N, curve.H);

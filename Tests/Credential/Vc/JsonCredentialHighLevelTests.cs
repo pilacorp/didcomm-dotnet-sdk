@@ -44,7 +44,8 @@ public class JsonCredentialHighLevelTests
         {
             Context = new List<object> { "https://www.w3.org/ns/credentials/v2" },
             Issuer = Did,
-            Types = new List<string> { "VerifiableCredential" }
+            Types = new List<string> { "VerifiableCredential" },
+            Subject = new List<Subject> { new() { Id = "did:example:subject" } }
         };
         var cred = JsonCredential.NewJsonCredential(contents);
 
@@ -67,6 +68,31 @@ public class JsonCredentialHighLevelTests
         cred.Verify(CredentialOpts.WithResolver(resolver), CredentialOpts.WithOffline());
     }
 
+    // Reference "do not copy": Go's JSON-LD Verify does not bind the signer to `issuer`,
+    // so a delegate DID can validly sign a document naming another issuer and it passes. We bind it.
+    // The signature here is genuinely valid (the delegate signed the whole document, issuer included);
+    // only the binding check rejects it.
+    [Fact]
+    public void Verify_RejectsSignerThatIsNotTheNamedIssuer()
+    {
+        const string victim = "did:example:victim-issuer";
+        const string delegateDid = "did:example:delegate";
+        var resolver = StaticP256Resolver(PrivHex, delegateDid, "key-1"); // resolves the SIGNER (delegate)
+
+        var doc = new JsonMap();
+        doc["@context"] = new List<object> { "https://www.w3.org/ns/credentials/v2" };
+        doc["type"] = new List<object> { "VerifiableCredential" };
+        doc["issuer"] = victim;                                   // names the victim, NOT the signer
+        doc["credentialSubject"] = new Dictionary<string, object> { ["id"] = "did:example:subject" };
+        // Delegate validly signs the whole document (including issuer=victim) with VM = delegate#key-1.
+        doc.AddECDSAProof(PrivHex, delegateDid + "#key-1", "assertionMethod", "");
+
+        var forged = JsonCredential.ParseJsonCredential(doc.ToJSON());
+        var ex = Assert.Throws<System.InvalidOperationException>(() =>
+            forged.Verify(CredentialOpts.WithResolver(resolver), CredentialOpts.WithOffline()));
+        Assert.Contains("does not match credential issuer", ex.Message);
+    }
+
     [Fact]
     public void AddProofByKey_Offline_WithoutResolver_Throws()
     {
@@ -74,7 +100,8 @@ public class JsonCredentialHighLevelTests
         {
             Context = new List<object> { "https://www.w3.org/ns/credentials/v2" },
             Issuer = Did,
-            Types = new List<string> { "VerifiableCredential" }
+            Types = new List<string> { "VerifiableCredential" },
+            Subject = new List<Subject> { new() { Id = "did:example:subject" } }
         };
         var cred = JsonCredential.NewJsonCredential(contents);
         Assert.Throws<System.InvalidOperationException>(() =>
@@ -89,7 +116,8 @@ public class JsonCredentialHighLevelTests
         {
             Context = new List<object> { "https://www.w3.org/ns/credentials/v2" },
             Issuer = Did,
-            Types = new List<string> { "VerifiableCredential" }
+            Types = new List<string> { "VerifiableCredential" },
+            Subject = new List<Subject> { new() { Id = "did:example:subject" } }
         };
         var cred = JsonCredential.NewJsonCredential(contents);
         cred.AddProofByKey(PrivHex, CredentialOpts.WithResolver(resolver), CredentialOpts.WithOffline());

@@ -105,6 +105,7 @@ Decrypted: {"type":"VerifiablePresentation"}
 
 ```csharp
 using System.Text;
+using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 
 CredentialConfig.Init("https://auth-dev.pila.vn/api/v1/did");
@@ -144,16 +145,20 @@ var contents = new CredentialContents
     }
 };
 
-const string privKeyHex = "e5c9a597b20e13627a3850d38439b61ec9ee7aefd77c7cb6c01dc3866e1db19a";
+// Khóa P-256 của issuer; DID document của issuer phải công bố public key tương ứng.
+// Không có network (test): truyền CredentialOpts.WithResolver(new StaticDidResolver(...)) vào mọi lời gọi.
+var signer = P256Provider.FromHex("<private key hex>");
 
 var createdJsonVc = JsonCredential.NewJsonCredential(contents);
-createdJsonVc.AddProof(privKeyHex);
+createdJsonVc.AddProofByProvider(signer);
 createdJsonVc.Verify();
 
 // Create JWT VC and add proof
 var createdJwtVc = JwtCredential.NewJwtCredential(contents);
-createdJwtVc.AddProof(privKeyHex);
+createdJwtVc.AddProofByProvider(signer);
 createdJwtVc.Verify();
+
+// Lưu ý: AddProof(hex) nghĩa là P-256 với JSON-LD nhưng secp256k1 với JWT (giống Go SDK).
 ```
 
 ## API Reference

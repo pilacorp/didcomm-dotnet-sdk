@@ -12,6 +12,7 @@ using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 using Org.BouncyCastle.Security;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
+using Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using BcBigInteger = Org.BouncyCastle.Math.BigInteger;
 
@@ -53,6 +54,28 @@ public static class EcdsaSd
     {
         CheckPointers(document, mandatoryPointers);
         return CreateBaseProofUnchecked(document, proofConfig, mandatoryPointers, issuerPrivHex);
+    }
+
+    /// <summary>
+    /// As the private-key overload with a caller-supplied issuer signer (HSM/KMS) over the 32-byte digest; its
+    /// output is stored as returned. When <paramref name="issuerPub"/> is given the base signature is checked.
+    /// </summary>
+    public static string CreateBaseProof(JObject document, JObject proofConfig, string[] mandatoryPointers,
+        Func<byte[], byte[]> issuerSign, ECPublicKeyParameters? issuerPub = null)
+    {
+        CheckPointers(document, mandatoryPointers);
+        var eph = GenerateP256();
+        return BuildBaseProof(document, proofConfig, mandatoryPointers, RandomNumberGenerator.GetBytes(32),
+            PubToMultikeyBytes(eph.Pub), nq => SignEphemeral(eph, nq, deterministic: false), digest =>
+            {
+                var signature = issuerSign(digest);
+                if (issuerPub != null && !EcdsaRawVerifier.Verify(issuerPub, digest, signature))
+                {
+                    throw new InvalidOperationException(
+                        "ecdsasd: the base signature does not verify against the verification method; the signer does not hold that key");
+                }
+                return signature;
+            });
     }
 
     /// <summary>CreateBaseProof without the pointer checks, as released versions signed (tests only).</summary>
@@ -241,7 +264,7 @@ public static class EcdsaSd
         }
         for (int i = 0; i < nonMandatory.Count; i++)
         {
-            if (!EcdsaRawVerifier.Verify(ephPub, Sha256(Encoding.UTF8.GetBytes(nonMandatory[i])), bp.Signatures[i]))
+            if (!EcdsaRawVerifier.VerifyP256(ephPub, Sha256(Encoding.UTF8.GetBytes(nonMandatory[i])), bp.Signatures[i]))
             {
                 throw new InvalidOperationException($"ecdsasd: non-mandatory statement signature invalid: {nonMandatory[i]}");
             }
@@ -255,7 +278,7 @@ public static class EcdsaSd
 
         var (canonicalNQuads, _) = SdJsonLd.CanonicalizeWithIdMap(revealDoc);
         var relabeled = RelabelBlankNodes(canonicalNQuads, dp.LabelMap);
-        relabeled.Sort(StringComparer.Ordinal);
+        relabeled.Sort(CodePointOrder.Instance);
 
         var mandatorySet = new HashSet<int>(dp.MandatoryIndexes);
         var mandatory = new List<string>();
@@ -288,7 +311,7 @@ public static class EcdsaSd
         }
         for (int i = 0; i < nonMandatory.Count; i++)
         {
-            if (!EcdsaRawVerifier.Verify(ephPub, Sha256(Encoding.UTF8.GetBytes(nonMandatory[i])), dp.Signatures[i]))
+            if (!EcdsaRawVerifier.VerifyP256(ephPub, Sha256(Encoding.UTF8.GetBytes(nonMandatory[i])), dp.Signatures[i]))
             {
                 throw new InvalidOperationException($"ecdsasd: non-mandatory statement signature invalid: {nonMandatory[i]}");
             }
@@ -420,7 +443,9 @@ public static class EcdsaSd
         return outList;
     }
 
-    private static List<string> ToDeskolemizedNQuads(JToken document) => DeskolemizeNQuads(SdJsonLd.ToRdfNQuads(document));
+    // Strict: these statements are what gets signed.
+    private static List<string> ToDeskolemizedNQuads(JToken document) =>
+        DeskolemizeNQuads(SdJsonLd.ToRdfNQuads(document, strict: true));
 
     private static List<string> RelabelBlankNodes(List<string> nquads, Dictionary<string, string> labelMap)
     {
@@ -460,7 +485,7 @@ public static class EcdsaSd
             c14nToNew[rawIdMap[kv.Key]] = kv.Value;
         }
         var outList = RelabelBlankNodes(canonicalNQuads, c14nToNew);
-        outList.Sort(StringComparer.Ordinal);
+        outList.Sort(CodePointOrder.Instance);
         return (outList, labelMap);
     }
 
@@ -486,7 +511,11 @@ public static class EcdsaSd
             var part = parts[i];
             if (!part.Contains('~'))
             {
-                if (int.TryParse(part, out var n))
+                // Go uses strconv.Atoi: optional leading +/-, digits (leading zeros ok), NO whitespace.
+                // Default int.TryParse would also accept " 1"/"1 "; AllowLeadingSign matches Atoi exactly,
+                // so a token like " 1" stays an object key as it does in Go.
+                if (long.TryParse(part, System.Globalization.NumberStyles.AllowLeadingSign,
+                        System.Globalization.CultureInfo.InvariantCulture, out var n))
                 {
                     parsed.Add(n);
                 }
@@ -618,8 +647,8 @@ public static class EcdsaSd
         {
             case JObject o when path is string key:
                 return o[key];
-            case JArray a when path is int idx && idx >= 0 && idx < a.Count:
-                return a[idx];
+            case JArray a when path is long idx && idx >= 0 && idx < a.Count:
+                return a[(int)idx];
             default:
                 return null;
         }
@@ -635,7 +664,8 @@ public static class EcdsaSd
                     o[key] = val;
                 }
                 break;
-            case JArray a when path is int idx:
+            case JArray a when path is long index:
+                var idx = (int)index; // GetChild on the source bounded it
                 // An undefined value marks a hole: JSON has no undefined, so it is never data, while a null is.
                 while (a.Count <= idx)
                 {
@@ -768,6 +798,7 @@ public static class EcdsaSd
         r.ReadEndArray();
         bp.MandatoryPointers = ptrs.ToArray();
         r.ReadEndArray();
+        RequireNoTrailingBytes(r);
         return bp;
     }
 
@@ -846,7 +877,16 @@ public static class EcdsaSd
         r.ReadEndArray();
         dp.MandatoryIndexes = mIdx;
         r.ReadEndArray();
+        RequireNoTrailingBytes(r);
         return dp;
+    }
+
+    private static void RequireNoTrailingBytes(CborReader r)
+    {
+        if (r.BytesRemaining != 0)
+        {
+            throw new InvalidOperationException("ecdsasd: proof value has extraneous data");
+        }
     }
 
     private static SortedDictionary<ulong, byte[]> CompressLabelMap(Dictionary<string, string> labelMap)
@@ -1047,14 +1087,7 @@ public static class EcdsaSd
     private static string Base64UrlNoPad(byte[] data) =>
         Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    private static byte[] Base64UrlDecode(string s)
-    {
-        var b64 = s.Replace('-', '+').Replace('_', '/');
-        switch (b64.Length % 4)
-        {
-            case 2: b64 += "=="; break;
-            case 3: b64 += "="; break;
-        }
-        return Convert.FromBase64String(b64);
-    }
+    // Strict base64url (base64.RawURLEncoding): one accepted spelling per value, no '=', '+' or '/'.
+    private static byte[] Base64UrlDecode(string s) =>
+        Pila.CredentialSdk.DidComm.Credential.Common.Util.Util.Base64UrlDecode(s);
 }

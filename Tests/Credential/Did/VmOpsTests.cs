@@ -102,6 +102,68 @@ public class VmOpsTests
     private static DidDocument Load() => DidV2Document.ParseDidDocumentJson(DocumentTests.CreateSubDidJson);
 
     [Fact]
+    public void AddRefusalsLeaveTheDocumentUntouched()
+    {
+        var doc = DidDocuments.BuildDidDocument(SecpHex(1), Did);
+        var before = DidV2Document.ToJson(doc);
+        var uncompressed = Hex.ToHex(EthCrypto.DecompressSecp256k1(Hex.Decode(SecpHex(1))), prefix: false).ToUpperInvariant();
+        foreach (var (vm, purposes) in new (VerificationMethodEntry, string[])[]
+        {
+            (new() { }, []),
+            (new() { PublicKeyHex = SecpHex(2), PublicKeyMultibase = "z1" }, []),
+            (new() { PublicKeyHex = SecpHex(2), PublicKeyJwk = new Jwk() }, []),
+            (new() { PublicKeyHex = SecpHex(2), Type = "Multikey" }, []),
+            (new() { PublicKeyHex = SecpHex(2) }, ["authentication", "keyAgreement"]),
+            (new() { Id = $"{Did}#key-1", PublicKeyHex = SecpHex(2) }, []),
+            (new() { PublicKeyHex = uncompressed }, [])
+        })
+        {
+            Assert.Throws<InvalidOperationException>(() => VmOps.AddVerificationMethod(doc, vm, purposes));
+            if (purposes.Length == 0) Assert.Throws<InvalidOperationException>(() => VmOps.RotateVerificationMethod(doc, "#key-1", vm));
+        }
+        Assert.Throws<InvalidOperationException>(() => VmOps.RotateVerificationMethod(doc, "", new() { PublicKeyHex = SecpHex(2) }));
+        Assert.Throws<InvalidOperationException>(() => VmOps.RotateVerificationMethod(doc, "#key-9", new() { PublicKeyHex = SecpHex(2) }));
+        Assert.Throws<InvalidOperationException>(() => VmOps.RevokeVerificationMethod(doc, "", "superseded"));
+        Assert.Throws<InvalidOperationException>(() => VmOps.RevokeVerificationMethod(doc, "#key-1", ""));
+        Assert.Throws<InvalidOperationException>(() => VmOps.RevokeVerificationMethod(doc, "#key-9", "superseded"));
+        foreach (var change in new Action<DidDocument, string, IReadOnlyList<string>>[]
+            { VmOps.AddVerificationMethodPurposes, VmOps.RemoveVerificationMethodPurposes })
+        {
+            Assert.Throws<InvalidOperationException>(() => change(doc, "#key-9", ["authentication"]));
+            Assert.Throws<InvalidOperationException>(() => change(doc, "#key-1", []));
+            Assert.Throws<InvalidOperationException>(() => change(doc, "#key-1", ["keyAgreement"]));
+        }
+        Assert.Throws<InvalidOperationException>(() => VmOps.AddVerificationMethod(new DidDocument(), new() { PublicKeyHex = SecpHex(2) }));
+        Assert.Equal(before, DidV2Document.ToJson(doc));
+        Assert.Null(VmOps.FindVerificationMethod(doc, "#key-9"));
+        Assert.Same(VmOps.FindVerificationMethod(doc, "#key-1"), VmOps.FindVerificationMethod(doc, $"{Did}#key-1"));
+    }
+
+    [Fact]
+    public void FragmentsExpandAndContextIsAddedOnce()
+    {
+        var doc = DidDocuments.BuildDidDocument(SecpHex(1), Did);
+        var id = VmOps.AddVerificationMethod(doc, new() { Id = "#sign", PublicKeyMultibase = "zA" });
+        Assert.Equal($"{Did}#sign", id);
+        Assert.Equal((Did, "Multikey"), (doc.VerificationMethod[1].Controller, doc.VerificationMethod[1].Type));
+        Assert.DoesNotContain(id, doc.Authentication!.Concat(doc.AssertionMethod!));
+        Assert.Throws<InvalidOperationException>(() => VmOps.AddVerificationMethod(doc, new() { PublicKeyMultibase = "zA" }));
+        VmOps.AddVerificationMethod(doc, new() { PublicKeyMultibase = "za", Type = "Multikey" });
+        Assert.Equal(1, doc.Context.Count(c => c == DidDocuments.CidContext));
+
+        VmOps.AddVerificationMethodPurposes(doc, "#sign", ["authentication"]);
+        Assert.Equal([$"{Did}#key-1", id], doc.Authentication);
+        VmOps.RemoveVerificationMethodPurposes(doc, "#sign", ["authentication", "assertionMethod"]);
+        Assert.Equal([$"{Did}#key-1"], doc.Authentication);
+
+        // A document parsed without any list can still be edited.
+        var bare = DidV2Document.ParseDidDocumentJson($$"""{"id":"{{Did}}"}""");
+        Assert.Equal($"{Did}#key-1", VmOps.AddVerificationMethod(bare, new() { PublicKeyMultibase = "z1" }));
+        Assert.Equal([DidDocuments.CidContext], bare.Context);
+        Assert.Null(bare.Authentication);
+    }
+
+    [Fact]
     public void DedupesPurposeRefsAndAddsCidContextForMultikey()
     {
         var doc = DidDocuments.BuildDidDocument(SecpHex(1), Did);

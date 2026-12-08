@@ -14,6 +14,10 @@ public class ResolverGuardTests
     [InlineData("http://192.168.1.1/did")]
     [InlineData("http://172.16.0.1/did")]
     [InlineData("http://[::1]/did")]
+    [InlineData("http://[::ffff:10.0.0.1]/did")] // IPv4-mapped IPv6 of a private v4 address
+    [InlineData("http://198.18.0.1/did")]         // 198.18.0.0/15 benchmarking range
+    [InlineData("http://192.0.2.1/did")]          // 192.0.2.0/24 TEST-NET-1
+    [InlineData("http://240.0.0.1/did")]          // 240.0.0.0/4 reserved
     public void BlocksPrivateHosts_WhenNotAllowed(string url)
     {
         Assert.Throws<InvalidOperationException>(() => ResolverGuard.ValidateUrl(url, allowPrivateHosts: false));

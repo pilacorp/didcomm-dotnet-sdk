@@ -1,5 +1,6 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
-using Pila.CredentialSdk.DidComm.Credential.DidV2;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
@@ -44,11 +45,13 @@ public static class ResolveSigningVm
             ? SelectDefaultSigningVm(doc, purpose)
             : FindVerificationMethod(doc, url);
 
+        // Stricter than Go: a hard reason without a "revoked" time is refused too, as every verifier rejects it.
         if (RevocationReasons.IsHardRevocationReason(vm.RevocationReason))
         {
             throw new InvalidOperationException(
                 $"verification method '{vm.Id}' revoked with hard reason '{vm.RevocationReason}'");
         }
+        // Signing refuses any revoked method, whatever the date.
         if (vm.Revoked != null)
         {
             throw new InvalidOperationException(
@@ -58,41 +61,84 @@ public static class ResolveSigningVm
         return new SigningVm { Vm = vm, Url = vm.Id };
     }
 
-    public static VerificationMethodEntry SelectLatestActiveVmForPurpose(DidDocument doc, string purpose)
+    public static VerificationMethodEntry SelectLatestActiveVmForPurpose(DidDocument doc, string purpose) =>
+        SelectLatestActiveVm(doc, purpose, null)
+        ?? throw new InvalidOperationException($"no active verification method for purpose '{purpose}' on DID '{doc.Id}'");
+
+    /// <summary>As <see cref="SelectLatestActiveVmForPurpose"/>, among the methods holding a key of <paramref name="kind"/>.</summary>
+    public static VerificationMethodEntry SelectLatestActiveVmForKey(DidDocument doc, string purpose, VerificationMethodKeyKind kind) =>
+        SelectLatestActiveVm(doc, purpose, kind)
+        ?? throw new InvalidOperationException(
+            $"no active {kind} verification method for purpose '{purpose}' on DID '{doc.Id}'");
+
+    /// <summary>
+    /// The method <paramref name="kid"/> names (full URL, "#key-1" or "key-1"), revoked or not and with no purpose
+    /// check; the latest active one for <paramref name="purpose"/> when kid is empty.
+    /// </summary>
+    public static VerificationMethodEntry SelectVmForPurpose(DidDocument doc, string purpose, string kid)
     {
+        ArgumentNullException.ThrowIfNull(doc);
+        return string.IsNullOrEmpty(kid)
+            ? SelectLatestActiveVmForPurpose(doc, purpose)
+            : FindVerificationMethod(doc, NormalizeVerificationMethodUrl(doc.Id, kid));
+    }
+
+    /// <summary>The id of the latest active method of <paramref name="kind"/> in the DID's document.</summary>
+    public static string ResolveVerificationMethodUrlForKey(
+        string did, string purpose, VerificationMethodKeyKind kind, IDidDocumentResolver? resolver)
+    {
+        if (resolver == null) throw new InvalidOperationException("document resolver is not configured");
+        return SelectLatestActiveVmForKey(resolver.ResolveDocument(did), purpose, kind).Id;
+    }
+
+    /// <summary>The DID before the first '#'. Refuses a URL with no '#' or one that is not a "did:" URL.</summary>
+    public static string DidFromVerificationMethodUrl(string verificationMethodUrl)
+    {
+        var i = verificationMethodUrl?.IndexOf('#') ?? -1;
+        if (i <= 0 || !verificationMethodUrl!.StartsWith("did:", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"invalid verification method URL, could not extract DID: {verificationMethodUrl}");
+        }
+        return verificationMethodUrl[..i];
+    }
+
+    // Highest "#key-N" wins, ties go to the larger id, so document order does not matter.
+    private static VerificationMethodEntry? SelectLatestActiveVm(DidDocument doc, string purpose, VerificationMethodKeyKind? kind)
+    {
+        ArgumentNullException.ThrowIfNull(doc);
         var purposeArr = PurposeArray(doc, purpose);
         if (purposeArr.Count == 0)
         {
             throw new InvalidOperationException($"no verification methods listed for purpose '{purpose}' on DID '{doc.Id}'");
         }
         VerificationMethodEntry? best = null;
-        var bestN = -1;
-        foreach (var vm in doc.VerificationMethod)
+        var bestN = -1L;
+        foreach (var vm in doc.VerificationMethod ?? [])
         {
             if (vm.Revoked != null) continue;
             if (!IdInPurposeArray(vm.Id, doc.Id, purposeArr)) continue;
-            var n = ParseSequentialFragment(vm.Id, doc.Id) ?? 0;
-            if (n > bestN)
+            if (kind != null && VerificationMethodKeyKindExtensions.FromEntry(vm) != kind) continue;
+            var n = SequentialFragment(vm.Id, doc.Id);
+            if (n > bestN || (n == bestN && best != null && string.CompareOrdinal(vm.Id, best.Id) > 0))
             {
                 bestN = n;
                 best = vm;
             }
-        }
-        if (best == null)
-        {
-            throw new InvalidOperationException($"no active verification method for purpose '{purpose}' on DID '{doc.Id}'");
         }
         return best;
     }
 
     public static VerificationMethodEntry SelectDefaultSigningVm(DidDocument doc, string purpose)
     {
-        if (doc.VerificationMethod.Count == 1) return doc.VerificationMethod[0];
+        ArgumentNullException.ThrowIfNull(doc);
+        if (doc.VerificationMethod?.Count == 1) return doc.VerificationMethod[0];
         return SelectLatestActiveVmForPurpose(doc, purpose);
     }
 
     public static void EnsureVmAuthorizedForPurpose(DidDocument doc, string vmId, string purpose)
     {
+        ArgumentNullException.ThrowIfNull(doc);
         var arr = PurposeArray(doc, purpose);
         if (!IdInPurposeArray(vmId, doc.Id, arr))
         {
@@ -117,17 +163,23 @@ public static class ResolveSigningVm
         return arr.Any(r => r == vmId || r == frag);
     }
 
-    private static int? ParseSequentialFragment(string vmId, string did)
+    // Go reads N with Sscanf("%d"): leading blanks and a sign are taken, trailing text is ignored, else 0.
+    private static long SequentialFragment(string vmId, string did)
     {
-        var prefix = $"{did}#key-";
-        if (!vmId.StartsWith(prefix, StringComparison.Ordinal)) return null;
-        var tail = vmId[prefix.Length..];
-        return int.TryParse(tail, out var n) && n.ToString() == tail ? n : null;
+        var prefix = did + "#key-";
+        if (!vmId.StartsWith(prefix, StringComparison.Ordinal)) return 0;
+        var m = Regex.Match(vmId[prefix.Length..], "^[ \\t]*([+-]?[0-9]+)");
+        return m.Success && long.TryParse(m.Groups[1].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n)
+            ? n
+            : 0;
     }
 
-    private static VerificationMethodEntry FindVerificationMethod(DidDocument doc, string vmUrl)
+    /// <summary>Exact id match.</summary>
+    public static VerificationMethodEntry FindVerificationMethod(DidDocument doc, string vmUrl)
     {
-        foreach (var vm in doc.VerificationMethod)
+        if (doc == null) throw new InvalidOperationException("did document is nil");
+        if (string.IsNullOrEmpty(vmUrl)) throw new InvalidOperationException("verification method is empty");
+        foreach (var vm in doc.VerificationMethod ?? [])
         {
             if (vm.Id == vmUrl) return vm;
         }

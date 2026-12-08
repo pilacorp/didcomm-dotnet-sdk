@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 using JsonMapType = Pila.CredentialSdk.DidComm.Credential.Common.JsonMap.JsonMap;
@@ -39,7 +38,10 @@ public class PresentationContents
     public string Id { get; set; } = string.Empty;
     public List<string> Types { get; set; } = new();
     public string Holder { get; set; } = string.Empty;
+
+    /// <summary>A Local time keeps its offset; any other kind is read as UTC.</summary>
     public DateTime ValidFrom { get; set; }
+
     public DateTime ValidUntil { get; set; }
 
     /// <summary>Embedded credentials (already-signed ICredential instances).</summary>
@@ -49,10 +51,19 @@ public class PresentationContents
 /// <summary>Interface for Verifiable Presentations.</summary>
 public interface IPresentation
 {
+    /// <summary>Verifies the proof or signature, plus whatever the options ask for. Throws when a check fails.</summary>
     void Verify(params PresentationOpt[] opts);
+
+    /// <summary>The JSON object (JSON-LD) or the token string.</summary>
     object Serialize();
+
+    /// <summary>The document as JSON bytes (VC 1.1 JWT: the vp claim; vp+jwt: the payload).</summary>
     byte[] GetContents();
+
+    /// <summary>"JSON", "JWT" or "JOSE".</summary>
     string GetType();
+
+    /// <summary>The value at a dot path through objects; null when absent. Arrays are not indexed.</summary>
     object? ExtractField(string path);
 }
 
@@ -62,16 +73,18 @@ public delegate void PresentationOpt(PresentationOptions options);
 /// <summary>Configuration options for presentation processing.</summary>
 public class PresentationOptions
 {
-    public bool IsValidateVC { get; set; } = false;
+    public bool IsValidateVC { get; set; }
 
     /// <summary>Forwarded to every embedded credential's Verify when IsValidateVC is set.</summary>
     public List<CredentialOpt> VcOpts { get; set; } = new();
 
-    public bool IsVerifyProof { get; set; } = false;
+    public bool IsVerifyProof { get; set; }
+    public bool IsCheckExpiration { get; set; }
+    public TimeSpan Leeway { get; set; }
     public string DidBaseUrl { get; set; } = PresentationConfig.BaseUrl;
     public string VerificationMethodKey { get; set; } = string.Empty;
     public IDidDocumentResolver? Resolver { get; set; }
-    public bool IsOffline { get; set; } = false;
+    public bool IsOffline { get; set; }
     public string ProofVerificationMethod { get; set; } = string.Empty;
 
     // Signing: written into proof.challenge / proof.domain (JSON-LD) or nonce / aud (JWT).
@@ -81,7 +94,16 @@ public class PresentationOptions
     // Verifying: every checked proof must carry exactly these values.
     public string ExpectedChallenge { get; set; } = string.Empty;
     public string ExpectedDomain { get; set; } = string.Empty;
-    public bool RequireAudience { get; set; } = false;
+    public bool RequireAudience { get; set; }
+
+    /// <summary>Allow re-signing an already-signed JWT or vp+jwt.</summary>
+    public bool IsReplaceProof { get; set; }
+
+    internal IDidDocumentResolver RequireResolver(string operation = "verification") =>
+        Resolver ?? (IsOffline
+            ? throw new InvalidOperationException(
+                $"offline {operation} requires an injected resolver (use PresentationOpts.WithResolver)")
+            : new VerificationMethodResolver(DidBaseUrl));
 }
 
 /// <summary>Helper functions for creating presentation options.</summary>
@@ -89,51 +111,62 @@ public static class PresentationOpts
 {
     /// <summary>
     /// Verifies every embedded credential; extra vc options are forwarded to each
-    /// credential's Verify. The presentation resolver/offline are passed along.
+    /// credential's Verify after the presentation's resolver and leeway.
     /// </summary>
-    public static PresentationOpt WithVCValidation(params CredentialOpt[] opts)
+    public static PresentationOpt WithVCValidation(params CredentialOpt[] opts) => o =>
     {
-        return (o) =>
-        {
-            o.IsValidateVC = true;
-            o.VcOpts.AddRange(opts);
-        };
-    }
+        o.IsValidateVC = true;
+        o.VcOpts.AddRange(opts);
+    };
 
-    public static PresentationOpt WithBaseUrl(string baseUrl) => (o) => o.DidBaseUrl = baseUrl;
+    public static PresentationOpt WithBaseUrl(string baseUrl) => o => o.DidBaseUrl = baseUrl;
 
-    public static PresentationOpt WithVerificationMethodKey(string key) => (o) =>
+    /// <summary>
+    /// Pins the verification method to sign with. JSON-LD: pass it to the signing call. JWT and vp+jwt: pass it to
+    /// the constructor. An empty value is ignored.
+    /// </summary>
+    public static PresentationOpt WithVerificationMethodKey(string key) => o =>
     {
         if (!string.IsNullOrEmpty(key)) o.VerificationMethodKey = key;
     };
 
-    public static PresentationOpt WithVerifyProof() => (o) => o.IsVerifyProof = true;
+    public static PresentationOpt WithVerifyProof() => o => o.IsVerifyProof = true;
 
-    public static PresentationOpt WithResolver(IDidDocumentResolver resolver) => (o) => o.Resolver = resolver;
+    /// <summary>Checks validFrom/validUntil (and, for a VC 1.1 JWT, exp/nbf).</summary>
+    public static PresentationOpt WithCheckExpiration() => o => o.IsCheckExpiration = true;
 
-    public static PresentationOpt WithOffline() => (o) => o.IsOffline = true;
+    /// <summary>Widens every current-time check on both sides. Negative counts as zero.</summary>
+    public static PresentationOpt WithLeeway(TimeSpan leeway) =>
+        o => o.Leeway = leeway > TimeSpan.Zero ? leeway : TimeSpan.Zero;
 
-    public static PresentationOpt WithProofVerificationMethod(string vm) => (o) => o.ProofVerificationMethod = vm;
+    public static PresentationOpt WithResolver(IDidDocumentResolver resolver) => o => o.Resolver = resolver;
 
-    public static PresentationOpt WithChallenge(string challenge) => (o) => o.Challenge = challenge;
+    public static PresentationOpt WithOffline() => o => o.IsOffline = true;
 
-    public static PresentationOpt WithDomain(string domain) => (o) => o.Domain = domain;
+    public static PresentationOpt WithProofVerificationMethod(string vm) => o => o.ProofVerificationMethod = vm;
+
+    public static PresentationOpt WithChallenge(string challenge) => o => o.Challenge = challenge ?? "";
+
+    public static PresentationOpt WithDomain(string domain) => o => o.Domain = domain ?? "";
+
+    /// <summary>Allows a JWT or vp+jwt signing call to replace an existing signature. JSON-LD refuses it.</summary>
+    public static PresentationOpt WithReplaceProof() => o => o.IsReplaceProof = true;
 
     // WithExpected* / WithRequireAudience imply proof verification: the value is
     // only trustworthy on a verified proof (Go parity).
-    public static PresentationOpt WithExpectedChallenge(string challenge) => (o) =>
+    public static PresentationOpt WithExpectedChallenge(string challenge) => o =>
     {
-        o.ExpectedChallenge = challenge;
+        o.ExpectedChallenge = challenge ?? "";
         o.IsVerifyProof = true;
     };
 
-    public static PresentationOpt WithExpectedDomain(string domain) => (o) =>
+    public static PresentationOpt WithExpectedDomain(string domain) => o =>
     {
-        o.ExpectedDomain = domain;
+        o.ExpectedDomain = domain ?? "";
         o.IsVerifyProof = true;
     };
 
-    public static PresentationOpt WithRequireAudience() => (o) =>
+    public static PresentationOpt WithRequireAudience() => o =>
     {
         o.RequireAudience = true;
         o.IsVerifyProof = true;
@@ -153,10 +186,7 @@ public static class Presentation
 
     public static PresentationOptions GetOptions(params PresentationOpt[] opts)
     {
-        var options = new PresentationOptions
-        {
-            DidBaseUrl = PresentationConfig.BaseUrl
-        };
+        var options = new PresentationOptions();
         foreach (var opt in opts)
         {
             opt(options);
@@ -165,22 +195,7 @@ public static class Presentation
     }
 
     /// <summary>
-    /// Returns opts for a signing call, minus proof verification: there is no
-    /// signature to verify before signing. Verify-only options (WithExpected*)
-    /// imply verification, so clearing the flag leaves them without effect here.
-    /// </summary>
-    public static PresentationOpt[] SigningOptions(PresentationOpt[] opts)
-    {
-        var result = new PresentationOpt[opts.Length + 1];
-        Array.Copy(opts, result, opts.Length);
-        result[^1] = (o) => o.IsVerifyProof = false;
-        return result;
-    }
-
-    /// <summary>
-    /// Parses a presentation (JSON-LD object or compact JWS) into an IPresentation.
-    /// A vp+jwt / three-segment token routes to JWT verification; a JSON object to
-    /// JSON-LD verification.
+    /// Parses a JSON-LD presentation, a vp+jwt or a VC 1.1 JWT presentation.
     /// </summary>
     public static IPresentation ParsePresentation(byte[] rawPresentation, params PresentationOpt[] opts)
     {
@@ -189,48 +204,35 @@ public static class Presentation
             throw new ArgumentException("presentation is empty");
         }
 
-        if (IsJsonPresentation(rawPresentation))
+        if (CredentialHelper.TryParseObject(rawPresentation) != null)
         {
             return JsonPresentation.ParseJsonPresentation(rawPresentation, opts);
         }
 
-        var valStr = Encoding.UTF8.GetString(rawPresentation).Trim().Trim('"');
-        if (IsJwtPresentation(valStr))
+        var text = Encoding.UTF8.GetString(rawPresentation).Trim('"').Trim();
+        if (IsJwtPresentation(text))
         {
-            return JwtPresentation.ParseJwtPresentation(valStr, opts);
+            return Vc.Credential.HeaderTyp(text) is { } typ && JosePresentation.IsPresentationTyp(typ)
+                ? JosePresentation.ParseJosePresentation(text, opts)
+                : JwtPresentation.ParseJwtPresentation(text, opts);
+        }
+
+        var tilde = text.Trim('"').IndexOf('~');
+        if (tilde >= 0 && IsJwtPresentation(text.Trim('"')[..tilde]))
+        {
+            throw new ArgumentException(
+                "presentation carries SD-JWT disclosures, which are not supported for presentations");
         }
 
         throw new ArgumentException("failed to parse presentation");
     }
 
+    /// <summary>Parses with embedded credential validation and proof verification.</summary>
     public static IPresentation ParsePresentationWithValidation(byte[] rawPresentation)
     {
         return ParsePresentation(rawPresentation,
             PresentationOpts.WithVCValidation(), PresentationOpts.WithVerifyProof());
     }
 
-    internal static bool IsJsonPresentation(byte[] rawPresentation)
-    {
-        if (rawPresentation == null || rawPresentation.Length == 0)
-        {
-            return false;
-        }
-        try
-        {
-            var jsonString = Encoding.UTF8.GetString(rawPresentation);
-            using var doc = JsonDocument.Parse(jsonString);
-            return doc.RootElement.ValueKind == JsonValueKind.Object;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    internal static bool IsJwtPresentation(string valStr)
-    {
-        valStr = valStr.Trim('"');
-        var regex = new System.Text.RegularExpressions.Regex(@"\A[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\z");
-        return regex.IsMatch(valStr);
-    }
+    internal static bool IsJwtPresentation(string value) => Vc.Credential.IsJwt(value.Trim('"'));
 }

@@ -27,12 +27,25 @@ public class DocumentTests
     {
         Assert.Equal(Row1SubDid, SubDidDocument.SubDidFor(RootR1, Row1PublicKeyHex));
         Assert.Equal(Row2SubDid, SubDidDocument.SubDidFor(RootR1, Row2PublicKeyHex));
+        const string rootR3 = "did:nda:0x80c0dbf239224071c59dd8970ab9d542e3414ab2";
+        foreach (var (root, publicKey, address) in new[]
+        {
+            (RootR1, "0x02840520aa2a2dc89c1df1bc0a46d061c50303092f6b0c0af9f1f9bb0effaa537a", "0x6fcfdfd07a2ca1cf57707527d81ef16ce8c18459"),
+            (RootR2, "0x0217f00b15ac4464640c524b43c672d9b90df8bd5081d1d3c1e9ad54a7b959d941", "0x586f05f19b0a7f5029383f68f8427eb754e9d77d"),
+            (RootR2, "0x0211d8a137a79b618a8a386872dfb23b2dd6a05a05c88f67b4c3acbe5f8c423984", "0x4ed51c44fac55637bf6b5a7b8c74f9ad7bf2c3b7"),
+            (RootR2, "0x02d15aad4f5842fa3294ab77d843550a00846b349fe81bf773c4deb84a926bd8c6", "0xc976ae5221b4f835936ea16811eaf8e838257829"),
+            (rootR3, "0x02a480005b1046011aed89aaac3d3abf1da4a1262477b6cec1bad9c5d26a96fb32", "0xe86ae62aa9110070ae77143c21b466d0527f2015"),
+            (rootR3, "0x031a0971e17b99787b28e2072385a25cd8b1e9b299836db9814243ea169346c648", "0xe548a92366b0840bfb6a5c371e989ee385db3d1c"),
+        })
+        {
+            Assert.Equal("did:nda:" + address, SubDidDocument.SubDidFor(root, publicKey));
+        }
     }
 
     [Fact]
     public void ParseSubId_Refuses()
     {
-        foreach (var bad in new[] { "NV-0012", "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-a", "NV 00123", "NV.00123", "" })
+        foreach (var bad in new[] { "NV-0012", "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-a", "NV 00123", "NV.00123", "NV-0012é", "" })
         {
             Assert.Throws<InvalidOperationException>(() => SubDidDocument.ParseSubId(bad));
         }

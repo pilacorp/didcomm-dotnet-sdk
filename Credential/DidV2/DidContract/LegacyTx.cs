@@ -26,6 +26,10 @@ public static class LegacyTx
             Rlp.EncodeBytes([]));
         var digest = EthCrypto.Keccak256(unsigned);
         var sig = signer.Sign(digest);
+        if (sig.Length != 65 || sig[64] is not (0 or 1 or 27 or 28))
+        {
+            throw new InvalidOperationException("invalid signature: want r ‖ s ‖ v (65 bytes, v 0, 1, 27 or 28)");
+        }
         var recId = sig[64] >= 27 ? sig[64] - 27 : sig[64];
         var v = new BigInteger(chainId) * 2 + 35 + recId; // EIP-155; chain ids past 2^30 overflow an int
         var signed = Rlp.EncodeList(

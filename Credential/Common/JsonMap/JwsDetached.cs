@@ -23,10 +23,10 @@ public static class JwsDetached
 
     public static string AlgFromEncodedHeader(string encHeader)
     {
-        var headerBytes = Base64UrlDecode(encHeader);
+        var headerBytes = DecodeSegment(encHeader);
         using var doc = JsonDocument.Parse(headerBytes);
         var root = doc.RootElement;
-        if (!root.TryGetProperty("alg", out var algEl))
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("alg", out var algEl))
         {
             throw new InvalidOperationException("jws header missing alg");
         }
@@ -35,11 +35,24 @@ public static class JwsDetached
             throw new InvalidOperationException("jws header b64 must be false");
         }
         if (!root.TryGetProperty("crit", out var critEl) || critEl.ValueKind != JsonValueKind.Array
+            || critEl.EnumerateArray().Any(e => e.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
             || !critEl.EnumerateArray().Any(e => e.GetString() == "b64"))
         {
             throw new InvalidOperationException("jws header crit must include b64");
         }
         return algEl.GetString() ?? throw new InvalidOperationException("jws header missing alg");
+    }
+
+    /// <summary>
+    /// Go base64.RawURLEncoding: unpadded base64url that, unlike the strict decoder, ignores unused trailing bits.
+    /// </summary>
+    public static byte[] DecodeSegment(string segment)
+    {
+        if (segment.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) || segment.Length % 4 == 1)
+        {
+            throw new FormatException("illegal base64url data");
+        }
+        return Convert.FromBase64String(segment.Replace('-', '+').Replace('_', '/').PadRight((segment.Length + 3) / 4 * 4, '='));
     }
 
     public static byte[] SigningInput(string encHeader, byte[] payload)

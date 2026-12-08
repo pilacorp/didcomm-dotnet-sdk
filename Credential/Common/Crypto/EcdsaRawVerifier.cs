@@ -10,18 +10,46 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 /// </summary>
 public static class EcdsaRawVerifier
 {
-    public static bool Verify(ECPublicKeyParameters publicKey, byte[] digest32, byte[] signature64)
+    public static bool Verify(ECPublicKeyParameters publicKey, byte[] digest32, byte[] signature)
     {
-        if (digest32.Length != 32 || signature64.Length != 64)
+        // Go crypto.VerifyECDSA (ecdsa-sd-2023.go): a 65-byte go-ethereum R||S||V signature
+        // (secp256k1 issuer base signature, a non-standard ecdsa-sd extension) drops its
+        // trailing recovery byte before verifying. P-256 issuers and ephemeral keys are 64.
+        if (signature.Length == 65)
+        {
+            signature = signature[..64];
+        }
+        if (digest32.Length != 32 || signature.Length != 64)
         {
             return false;
         }
 
-        var r = new BigInteger(1, signature64, 0, 32);
-        var s = new BigInteger(1, signature64, 32, 32);
+        var r = new BigInteger(1, signature, 0, 32);
+        var s = new BigInteger(1, signature, 32, 32);
         var signer = new ECDsaSigner();
         signer.Init(false, publicKey);
         return signer.VerifySignature(digest32, r, s);
+    }
+
+    /// <summary>Go crypto.VerifyP256: exactly 64 bytes. The curve is the key's.</summary>
+    public static bool VerifyP256(ECPublicKeyParameters publicKey, byte[] digest32, byte[] signature) =>
+        signature.Length == 64 && Verify(publicKey, digest32, signature);
+
+    /// <summary>
+    /// Go crypto.ECDSAVerifySignature: a hex signature of 64 or 65 bytes over a ready digest, on the key's
+    /// curve. Bad hex or length throws; a mismatch is false.
+    /// </summary>
+    public static bool VerifyHex(ECPublicKeyParameters publicKey, string signatureHex, byte[] digest)
+    {
+        ArgumentNullException.ThrowIfNull(publicKey);
+        var signature = Convert.FromHexString(signatureHex);
+        if (signature.Length is not (64 or 65))
+        {
+            throw new InvalidOperationException($"invalid signature length: got {signature.Length}, want 64 or 65 bytes");
+        }
+        var verifier = new ECDsaSigner();
+        verifier.Init(false, publicKey);
+        return verifier.VerifySignature(digest, new BigInteger(1, signature, 0, 32), new BigInteger(1, signature, 32, 32));
     }
 
     public static ECPublicKeyParameters PublicKeyFromHex(string publicKeyHex, string curveName)

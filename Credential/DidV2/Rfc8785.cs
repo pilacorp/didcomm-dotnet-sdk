@@ -32,7 +32,13 @@ public sealed class Rfc8785
     public static byte[] Transform(string json)
     {
         ArgumentNullException.ThrowIfNull(json);
-        var data = Encoding.UTF8.GetBytes(json);
+        return Transform(Encoding.UTF8.GetBytes(json));
+    }
+
+    /// <summary>As the string overload; UTF-8 inside strings is passed through unvalidated, as in Go.</summary>
+    public static byte[] Transform(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
         var depth = MaxNesting(data);
         if (depth > MaxDepth) throw Fail("canonicalizer: nesting exceeds maximum depth");
         if (depth <= ShallowDepth) return new Rfc8785(data).Run();
@@ -296,7 +302,7 @@ public sealed class Rfc8785
     }
 
     /// <summary>ES6 Number-to-string, as Go's NumberToJSON: shortest digits, 'f' form in [1e-6, 1e21).</summary>
-    internal static string NumberToJson(double v)
+    public static string NumberToJson(double v)
     {
         if (double.IsNaN(v) || double.IsInfinity(v))
             throw Fail("Invalid JSON number: " + BitConverter.DoubleToInt64Bits(v).ToString("x", CultureInfo.InvariantCulture));

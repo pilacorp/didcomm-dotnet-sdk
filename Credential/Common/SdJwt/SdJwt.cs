@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -262,9 +263,9 @@ public static class SdJwt
         {
             case TargetKind.ObjectField:
             {
-                var target = resolved.Value as Dictionary<string, object?>
-                             ?? resolved.Parent as Dictionary<string, object?>
-                             ?? throw new InvalidOperationException("decoy target is not an object");
+                // A scalar is refused; only a null value (or the root) falls back to the parent.
+                var target = (resolved.Value ?? resolved.Parent) as Dictionary<string, object?>
+                             ?? throw new InvalidOperationException("decoy target value is not an object");
                 foreach (var h in hashes)
                 {
                     AppendSd(target, h);
@@ -443,7 +444,7 @@ public static class SdJwt
             }
             var key = p[..bracketIdx];
             var rest = p[bracketIdx..];
-            if (!rest.EndsWith("]"))
+            if (!rest.EndsWith(']'))
             {
                 throw new InvalidOperationException($"invalid array segment \"{p}\" in path \"{path}\"");
             }
@@ -456,7 +457,8 @@ public static class SdJwt
             {
                 throw new InvalidOperationException($"wildcard index '*' is not supported in path \"{path}\"");
             }
-            if (!int.TryParse(idxStr, out var idx))
+            // strconv.Atoi: a sign and digits, no surrounding space.
+            if (!int.TryParse(idxStr, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var idx))
             {
                 throw new InvalidOperationException($"invalid index \"{idxStr}\" in path \"{path}\"");
             }
@@ -475,7 +477,7 @@ public static class SdJwt
         {
             return false;
         }
-        var s = raw.Trim().Trim('"');
+        var s = raw.Trim('"').Trim();
         if (!s.Contains('~'))
         {
             return false;
@@ -490,7 +492,7 @@ public static class SdJwt
         {
             throw new InvalidOperationException("invalid SD-JWT format");
         }
-        var s = raw.Trim().Trim('"');
+        var s = raw.Trim('"').Trim();
         var parts = s.Split('~');
         if (parts.Length < 2)
         {
@@ -743,7 +745,8 @@ public static class SdJwt
                     }
                     outList.Add(ProcessNode(elem, disclosureMap, used));
                 }
-                return outList;
+                // Go builds this slice from nil, so an empty array comes out as JSON null.
+                return outList.Count == 0 ? null : outList;
             }
             default:
                 return node;
@@ -820,6 +823,8 @@ public static class SdJwt
     {
         Dictionary<string, object?> m => DeepCopyMap(m),
         List<object?> list => list.Select(DeepCopyValue).ToList(),
+        // Callers that deserialized with System.Text.Json hold JsonElement values.
+        JsonElement el => Normalize(el),
         _ => v,
     };
 
@@ -827,7 +832,7 @@ public static class SdJwt
     // json.Unmarshal shapes so ProcessNode's type switches work.
     private static object? Normalize(JsonElement el) => el.ValueKind switch
     {
-        JsonValueKind.Object => el.EnumerateObject().ToDictionary(p => p.Name, p => Normalize(p.Value)),
+        JsonValueKind.Object => NormalizeMembers(el),
         JsonValueKind.Array => el.EnumerateArray().Select(Normalize).ToList(),
         JsonValueKind.String => el.GetString(),
         JsonValueKind.Number => el.TryGetInt64(out var l) ? l : el.GetDouble(),
@@ -836,9 +841,24 @@ public static class SdJwt
         _ => null,
     };
 
+    // A repeated member name keeps the last value, as encoding/json does.
+    private static Dictionary<string, object?> NormalizeMembers(JsonElement obj)
+    {
+        var result = new Dictionary<string, object?>();
+        foreach (var p in obj.EnumerateObject())
+        {
+            result[p.Name] = Normalize(p.Value);
+        }
+        return result;
+    }
+
     private static bool IsJwt(string s)
     {
-        s = s.Trim().TrimEnd('.');
+        s = s.Trim();
+        if (s.EndsWith('.'))
+        {
+            s = s[..^1];
+        }
         var parts = s.Split('.');
         if (parts.Length is < 2 or > 3)
         {

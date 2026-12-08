@@ -135,17 +135,14 @@ public static class Util
     }
 
     /// <summary>
-    /// Selects only fields with given names.
+    /// Selects the fields with given names; a missing one comes out as null.
     /// </summary>
     public static Dictionary<string, object> Select(Dictionary<string, object> json, params string[] fields)
     {
         var newJson = new Dictionary<string, object>();
         foreach (var field in fields)
         {
-            if (json.TryGetValue(field, out var value))
-            {
-                newJson[field] = value;
-            }
+            newJson[field] = json.GetValueOrDefault(field)!;
         }
         return newJson;
     }

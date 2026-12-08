@@ -31,8 +31,7 @@ public static class Issuer
         if (!Hex.IsAddress(p.ContractAddress)) throw new InvalidOperationException($"invalid contract address: {p.ContractAddress}");
         if (!Hex.IsAddress(p.IssuerAddress)) throw new InvalidOperationException($"invalid issuer address: {p.IssuerAddress}");
         if (!Hex.IsAddress(p.DidAddress)) throw new InvalidOperationException($"invalid did address: {p.DidAddress}");
-        var cap = Hex.Normalize(p.CapId);
-        if (p.CapId.Length != CapIdLength * 2 + 2 || cap.Length != CapIdLength * 2)
+        if (p.CapId.Length != CapIdLength * 2 + 2) // BuildIssueDidPayload decodes the hex itself
         {
             throw new InvalidOperationException($"invalid cap id length: expected {CapIdLength}, got {p.CapId.Length}");
         }
@@ -53,9 +52,12 @@ public static class Issuer
     {
         if (issuerSigner == null) throw new InvalidOperationException("issuer signer is required");
         var payload = BuildIssueDidPayload(input);
-        var hash = EthCrypto.Keccak256(payload);
-        return SignatureFromBytes(issuerSigner.Sign(hash));
+        return SignPayload(EthCrypto.Keccak256(payload), issuerSigner);
     }
+
+    /// <summary>Signs the 32-byte digest of a capability payload; v comes back as 27/28.</summary>
+    public static IssuerSignature SignPayload(byte[] digest32, IDidSigner issuerSigner) =>
+        SignatureFromBytes(issuerSigner.Sign(digest32));
 
     public static string GenerateCapId()
     {
@@ -95,9 +97,15 @@ public static class Issuer
             "address" => Hex.ToBytes(Hex.ToAddress(value)),
             "uint8" => [(byte)ulong.Parse(value)],
             "uint64" => ToBe(ulong.Parse(value), 8),
-            "bytes32" => Hex.Pad32(Hex.ToBytes(value)),
+            "bytes32" => Bytes32(value),
             _ => throw new InvalidOperationException($"unsupported type: {type}")
         };
+    }
+
+    private static byte[] Bytes32(string value)
+    {
+        var b = Hex.Decode(value);
+        return b.Length == 32 ? b : throw new InvalidOperationException($"bytes32 must be 32 bytes, got {b.Length}");
     }
 
     private static byte[] ToBe(ulong value, int size)

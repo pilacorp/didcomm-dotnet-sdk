@@ -43,4 +43,24 @@ public static class DidOptions
     public static DidOption WithNonce(ulong nonce) => c => c.Nonce = nonce;
     public static DidOption WithCapId(string capId) => c => c.CapId = capId;
     public static DidOption WithP256VerificationMethod() => c => c.EnableP256Vm = true;
+    /// <summary>Publishes extra verification methods after #key-1; repeated calls append.</summary>
+    public static DidOption WithVerificationMethods(params VerificationMethodSpec[] specs) => c => c.ExtraVms.AddRange(specs);
+
+    /// <summary>Replaces every field with those of <paramref name="config"/>; the registry address is lowercased.</summary>
+    public static DidOption WithDidConfig(DidConfig config) => c =>
+    {
+        c.Rpc = config.Rpc;
+        c.ChainId = config.ChainId;
+        c.DidSmcAddr = config.DidSmcAddr.ToLowerInvariant();
+        c.Method = config.Method;
+        c.IssuerSigner = config.IssuerSigner;
+        c.DidSigner = config.DidSigner;
+        c.CapId = config.CapId;
+        c.Epoch = config.Epoch;
+        c.Nonce = config.Nonce;
+        c.SyncEpoch = config.SyncEpoch;
+        c.SyncNonce = config.SyncNonce;
+        c.ExtraVms = [.. config.ExtraVms];
+        c.EnableP256Vm = config.EnableP256Vm;
+    };
 }

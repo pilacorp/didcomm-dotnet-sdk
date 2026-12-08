@@ -115,13 +115,8 @@ public class ProcessorBoundsTests : IDisposable
         return e;
     }
 
-    private static ITripleStore Store(JObject doc)
-    {
-        var store = new TripleStore();
-        using var r = new StringReader(doc.ToString());
-        new JsonLdParser(ContextBudget.NewOptions(null, safeMode: true)).Load(store, r);
-        return store;
-    }
+    private static List<Pila.CredentialSdk.DidComm.Credential.Common.Processor.Quad> Store(JObject doc) => Pila.CredentialSdk.DidComm.Credential.Common.Processor.NQuads.Parse(
+        string.Concat(SdJsonLd.ToRdfNQuads(doc)));
 
     private static JObject GraphOf(int nodes, Func<int, int[]> targets)
     {

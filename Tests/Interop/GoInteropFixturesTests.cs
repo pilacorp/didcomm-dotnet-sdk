@@ -116,7 +116,8 @@ public class GoInteropFixturesTests : IDisposable
             // credentials/v2 defines issuer only inside the VerifiableCredential type: without it Go's
             // Canonicalize refuses the document (undefined term) instead of signing nothing.
             Types = new List<string> { "VerifiableCredential" },
-            Context = new List<object> { "https://www.w3.org/ns/credentials/v2" }
+            Context = new List<object> { "https://www.w3.org/ns/credentials/v2" },
+            Subject = new List<Subject> { new() { Id = "did:example:subject" } }
         };
         var cred = JsonCredential.NewJsonCredential(contents);
         Assert.Equal(32, cred.GetSigningInput().Length);

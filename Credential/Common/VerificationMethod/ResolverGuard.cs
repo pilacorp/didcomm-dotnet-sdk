@@ -63,28 +63,9 @@ public static class ResolverGuard
         }
     }
 
-    private static bool IsBlocked(IPAddress addr)
-    {
-        if (IPAddress.IsLoopback(addr) || addr.Equals(IPAddress.Any) || addr.Equals(IPAddress.IPv6Any))
-        {
-            return true;
-        }
-        if (addr.IsIPv6LinkLocal || addr.IsIPv6SiteLocal || addr.IsIPv6UniqueLocal)
-        {
-            return true;
-        }
-        if (addr.AddressFamily == AddressFamily.InterNetwork)
-        {
-            var b = addr.GetAddressBytes();
-            // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 (CGNAT)
-            if (b[0] == 10) return true;
-            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
-            if (b[0] == 192 && b[1] == 168) return true;
-            if (b[0] == 169 && b[1] == 254) return true;
-            if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;
-        }
-        return false;
-    }
+    // Defer to the full NonPublic table + IPv6-embedded-IPv4 unwrapping used by IsPublicAddress,
+    // so [::ffff:10.0.0.1] and ranges like 198.18.0.0/15 or 240.0.0.0/4 are rejected too.
+    private static bool IsBlocked(IPAddress addr) => !IsPublicAddress(addr);
 
     private static readonly IPNetwork[] NonPublic = new[]
     {

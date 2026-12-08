@@ -234,7 +234,7 @@ public class PresentationTests
     [Fact]
     public void JwtVp_HolderBinding_KidNamesNonHolder_Rejected()
     {
-        // A vp+jwt whose header kid names a DID other than the holder. The verifier
+        // A JWT presentation whose header kid names a DID other than the holder. The verifier
         // resolves the holder's document (from the vp.holder / iss claim) and then
         // rejects a kid that does not belong to it.
         const string attackerDid = "did:example:attacker";
@@ -242,7 +242,7 @@ public class PresentationTests
 
         var header = new Dictionary<string, object>
         {
-            ["typ"] = "vp+jwt",
+            ["typ"] = "JWT",
             ["alg"] = "ES256",
             ["kid"] = attackerDid + "#key-1"
         };

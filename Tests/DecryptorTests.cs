@@ -46,6 +46,18 @@ public class DecryptorTests
         Assert.ThrowsAny<CryptographicException>(() => Decryptor.DecryptJwe(jwe.ToString(), Key));
     }
 
+    // Go decodes with base64.RawURLEncoding: padding and the standard '+'/'/' alphabet are refused.
+    [Theory]
+    [InlineData("ciphertext")]
+    [InlineData("tag")]
+    [InlineData("iv")]
+    public void NonCanonicalBase64UrlIsRefused(string field)
+    {
+        var jwe = JObject.Parse(Encryptor.Encrypt(Key, "hello didcomm"));
+        jwe[field] = ((string)jwe[field]!) + "="; // padding is not allowed
+        Assert.ThrowsAny<FormatException>(() => Decryptor.DecryptJwe(jwe.ToString(), Key));
+    }
+
     private static byte[] B64(JToken t)
     {
         var s = ((string)t!).Replace('-', '+').Replace('_', '/');

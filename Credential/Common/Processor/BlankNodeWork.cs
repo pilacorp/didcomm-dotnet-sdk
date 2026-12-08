@@ -1,5 +1,4 @@
 using System.Text;
-using VDS.RDF;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 
@@ -14,42 +13,38 @@ public static class BlankNodeWork
     public const int MaxBlankNodeWork = 20000;
 
     /// <summary>The one call into RDFC-1.0: throws <see cref="BlankNodeWorkException"/> above the cap.</summary>
-    public static RdfCanonicalizer.CanonicalizedRdfDataset Normalize(ITripleStore store)
+    public static (List<string> Lines, Dictionary<string, string> IdMap) Normalize(IReadOnlyList<Quad> quads)
     {
-        if (Score(store) > MaxBlankNodeWork)
+        if (Score(quads) > MaxBlankNodeWork)
             throw new BlankNodeWorkException("normalize: too many interchangeable blank nodes");
-        return new RdfCanonicalizer().Canonicalize(store);
+        return Urdna2015.Normalize(quads);
     }
 
     // A blank node whose quads, with blank nodes masked, match no other node's is
     // labelled at once and costs nothing. The rest are interchangeable: Hash N-Degree
     // Quads tries every ordering of each list of nodes related to one the same way.
     // A group scores orderings x size x edges to blank nodes.
-    public static long Score(ITripleStore store)
+    public static long Score(IReadOnlyList<Quad> quads)
     {
         var lines = new Dictionary<string, List<string>>();
         var related = new Dictionary<string, List<(string How, string Id)>>();
-        foreach (var graph in store.Graphs)
+        foreach (var q in quads)
         {
-            INode? g = graph.Name;
-            foreach (var t in graph.Triples)
+            var nodes = new Term?[] { q.Subject, q.Object, q.Graph };
+            foreach (var n in nodes)
             {
-                var nodes = new INode?[] { t.Subject, t.Object, g };
-                foreach (var n in nodes)
+                if (n is not { Kind: TermKind.Blank } bn) continue;
+                var id = bn.Value;
+                if (!lines.TryGetValue(id, out var l)) lines[id] = l = new();
+                l.Add($"{Masked(nodes[0], id)} {q.Predicate.Value} {Masked(nodes[1], id)} {Masked(nodes[2], id)}");
+                for (var i = 0; i < nodes.Length; i++)
                 {
-                    if (n is not IBlankNode bn) continue;
-                    var id = bn.InternalID;
-                    if (!lines.TryGetValue(id, out var l)) lines[id] = l = new();
-                    l.Add($"{Masked(nodes[0], id)} {t.Predicate} {Masked(nodes[1], id)} {Masked(nodes[2], id)}");
-                    for (var i = 0; i < nodes.Length; i++)
+                    if (nodes[i] is { Kind: TermKind.Blank } other && other.Value != id)
                     {
-                        if (nodes[i] is IBlankNode other && other.InternalID != id)
-                        {
-                            // Hash Related Blank Node leaves the predicate out for a graph name.
-                            var how = i < 2 ? i + t.Predicate.ToString() : "g";
-                            if (!related.TryGetValue(id, out var r)) related[id] = r = new();
-                            r.Add((how, other.InternalID));
-                        }
+                        // Hash Related Blank Node leaves the predicate out for a graph name.
+                        var how = i < 2 ? i + q.Predicate.Value : "g";
+                        if (!related.TryGetValue(id, out var r)) related[id] = r = new();
+                        r.Add((how, other.Value));
                     }
                 }
             }
@@ -110,10 +105,10 @@ public static class BlankNodeWork
     }
 
     // Hash First Degree Quads rule: the node under test reads as _:a, every other blank as _:z.
-    private static string Masked(INode? n, string id) => n switch
+    private static string Masked(Term? n, string id) => n switch
     {
         null => "",
-        IBlankNode b => b.InternalID == id ? "_:a" : "_:z",
-        _ => n.ToString() ?? "",
+        { Kind: TermKind.Blank } b => b.Value == id ? "_:a" : "_:z",
+        { } t => NQuads.Format(t),
     };
 }

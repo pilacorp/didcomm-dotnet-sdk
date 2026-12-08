@@ -1,3 +1,4 @@
+using Newtonsoft.Json.Linq;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DidV2;
@@ -37,6 +38,10 @@ public sealed class DidKeyPair
     public string PublicKeyHex { get; set; } = "";
     public string Address { get; set; } = "";
     public P256Xy? P256PublicKeyXy { get; set; }
+
+    /// <summary>"method:address" lowercased; "" without a method or a key.</summary>
+    public string GetDid(string method) =>
+        string.IsNullOrEmpty(method) || string.IsNullOrEmpty(Address) ? "" : DidIds.ToDid(method, Address);
 }
 
 public sealed class P256Xy
@@ -50,7 +55,22 @@ public sealed class DidTxResult
     public string Did { get; set; } = "";
     public DidDocument Document { get; set; } = new();
     public SignedTransaction Transaction { get; set; } = new();
-    public string? PrivateKeyHex { get; set; }
+    /// <summary>Set only when the call generated the key.</summary>
+    public DidSecret? Secret { get; set; }
+
+    /// <summary>Go's JSON of DIDTxResult: {did, secret, document, transaction:{TxHex,TxHash}}.</summary>
+    public string ToJson() => new JObject
+    {
+        ["did"] = Did,
+        ["secret"] = Secret == null ? null : new JObject { ["privateKeyHex"] = Secret.PrivateKeyHex },
+        ["document"] = new JRaw(DidV2Document.ToJson(Document)),
+        ["transaction"] = new JObject { ["TxHex"] = Transaction.TxHex, ["TxHash"] = Transaction.TxHash }
+    }.ToString(Newtonsoft.Json.Formatting.None);
+}
+
+public sealed class DidSecret
+{
+    public string PrivateKeyHex { get; set; } = "";
 }
 
 public sealed class SignedTransaction

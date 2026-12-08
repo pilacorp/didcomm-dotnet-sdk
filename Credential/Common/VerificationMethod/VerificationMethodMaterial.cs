@@ -1,59 +1,108 @@
+using System.Security.Cryptography;
 using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Crypto.Parameters;
-using Org.BouncyCastle.Math;
-using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
-using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
+using BigInteger = Org.BouncyCastle.Math.BigInteger;
+using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
 /// <summary>
-/// Extracts an EC public key from a verification method entry, regardless of the
-/// key encoding it carries (JWK, Multikey or legacy secp256k1 hex). Static mirror
-/// of the logic the HTTP resolver uses, so offline / injected resolvers can share it.
+/// Public keys from verification method material (Go verification-method/key_material.go). Every failure is an
+/// <see cref="InvalidOperationException"/>.
 /// </summary>
 public static class VerificationMethodMaterial
 {
+    /// <summary>The EC key from publicKeyHex (secp256k1), else the JWK, else the Multikey.</summary>
     public static ECPublicKeyParameters EcPublicKeyFromEntry(VerificationMethodEntry vm)
     {
-        if (vm.PublicKeyJwk != null)
-        {
-            return JwkToPublicKey(vm.PublicKeyJwk);
-        }
-        if (!string.IsNullOrEmpty(vm.PublicKeyMultibase))
-        {
-            return Multikey.PublicKeyFromMultibase(vm.PublicKeyMultibase);
-        }
-        if (!string.IsNullOrEmpty(vm.PublicKeyHex))
-        {
-            if (VerificationMethodKeyKindExtensions.FromEntry(vm) != VerificationMethodKeyKind.Secp256k1)
-            {
-                throw new InvalidOperationException(
-                    $"publicKeyHex is only valid for secp256k1 verification methods, got type {vm.Type}");
-            }
-            var hex = Util.Util.RemoveHexPrefix(vm.PublicKeyHex);
-            return EcdsaRawVerifier.PublicKeyFromHex(hex, "secp256k1");
-        }
-        throw new InvalidOperationException($"No public key in verification method {vm.Id}");
+        if (vm == null) throw new InvalidOperationException("verification method is nil");
+        if (!string.IsNullOrEmpty(vm.PublicKeyHex)) return Secp256k1PublicKeyFromHex(vm.PublicKeyHex);
+        if (vm.PublicKeyJwk != null) return EcPublicKeyFromJwk(vm.PublicKeyJwk);
+        if (!string.IsNullOrEmpty(vm.PublicKeyMultibase)) return Multikey.EcPublicKeyFromMultibase(vm.PublicKeyMultibase);
+        throw new InvalidOperationException($"verification method '{vm.Id}' has no public key material");
     }
 
-    private static ECPublicKeyParameters JwkToPublicKey(Jwk jwk)
+    /// <summary>Compressed or uncompressed secp256k1 point in hex, "0x" optional.</summary>
+    public static ECPublicKeyParameters Secp256k1PublicKeyFromHex(string publicKeyHex)
     {
-        if (jwk.Kty != "EC")
+        var bytes = Decode(() => Convert.FromHexString(U.RemoveHexPrefix(publicKeyHex)), "secp256k1 public key hex");
+        if (!(bytes.Length == 33 && bytes[0] is 2 or 3 || bytes.Length == 65 && bytes[0] == 4))
         {
-            throw new NotSupportedException($"Unsupported key type: {jwk.Kty}");
+            throw new InvalidOperationException(
+                $"secp256k1 public key: want 33 compressed or 65 uncompressed bytes, got {bytes.Length}");
         }
-        var curveName = jwk.Crv switch
-        {
-            "secp256k1" => "secp256k1",
-            "P-256" => "P-256",
-            _ => throw new NotSupportedException($"Unsupported curve: {jwk.Crv}")
-        };
-        var xBytes = Base64UrlDecode(jwk.X);
-        var yBytes = Base64UrlDecode(jwk.Y);
-        var curve = SecNamedCurves.GetByName(curveName)
-            ?? SecNamedCurves.GetByName("prime256v1");
-        var domain = new ECDomainParameters(curve!.Curve, curve.G, curve.N, curve.H);
-        var point = curve.Curve.CreatePoint(new BigInteger(1, xBytes), new BigInteger(1, yBytes));
+        var domain = Domain("secp256k1");
+        var point = Decode(() => domain.Curve.DecodePoint(bytes), "secp256k1 public key");
         return new ECPublicKeyParameters("EC", point, domain);
+    }
+
+    /// <summary>An EC JWK on secp256k1, P-256 or P-384. Short coordinates are padded; off-curve points refused.</summary>
+    public static ECPublicKeyParameters EcPublicKeyFromJwk(Jwk jwk)
+    {
+        if (jwk == null) throw new InvalidOperationException("jwk is nil");
+        if (jwk.Kty != "EC") throw new InvalidOperationException($"unsupported key type: {jwk.Kty}");
+        if (jwk.Crv is not ("secp256k1" or "P-256" or "P-384"))
+        {
+            throw new InvalidOperationException($"unsupported curve: {jwk.Crv} (want secp256k1, P-256 or P-384)");
+        }
+        return EcPublicKey(jwk.Crv,
+            Decode(() => U.Base64UrlDecode(jwk.X ?? ""), "X coordinate"),
+            Decode(() => U.Base64UrlDecode(jwk.Y ?? ""), "Y coordinate"));
+    }
+
+    /// <summary>As <see cref="EcPublicKeyFromJwk"/>, P-256 only.</summary>
+    public static ECPublicKeyParameters P256PublicKeyFromJwk(Jwk jwk) =>
+        jwk?.Crv == "P-256"
+            ? EcPublicKeyFromJwk(jwk)
+            : throw new InvalidOperationException($"unsupported curve: {jwk?.Crv} (want P-256)");
+
+    /// <summary>The RSA key of a kty=RSA JWK. The caller disposes it.</summary>
+    public static RSA RsaPublicKeyFromJwk(Jwk jwk)
+    {
+        if (jwk == null) throw new InvalidOperationException("jwk is nil");
+        if (jwk.Kty != "RSA") throw new InvalidOperationException($"unsupported key type: {jwk.Kty}");
+        if (string.IsNullOrEmpty(jwk.N) || string.IsNullOrEmpty(jwk.E))
+        {
+            throw new InvalidOperationException("RSA jwk missing n or e");
+        }
+        var parameters = new RSAParameters
+        {
+            Modulus = Decode(() => U.Base64UrlDecode(jwk.N), "n"),
+            Exponent = Decode(() => U.Base64UrlDecode(jwk.E), "e")
+        };
+        return Decode(() => RSA.Create(parameters), "RSA public key");
+    }
+
+    internal static ECPublicKeyParameters EcPublicKey(string crv, byte[] x, byte[] y)
+    {
+        var domain = Domain(crv);
+        var size = (domain.Curve.FieldSize + 7) / 8;
+        if (x.Length > size || y.Length > size)
+        {
+            throw new InvalidOperationException(
+                $"jwk {crv}: coordinates must be at most {size} bytes, got x={x.Length} y={y.Length}");
+        }
+        // ValidatePoint refuses an off-curve point; CreatePoint does not.
+        var point = Decode(() => domain.Curve.ValidatePoint(new BigInteger(1, x), new BigInteger(1, y)), $"jwk {crv} point");
+        return new ECPublicKeyParameters("EC", point, domain);
+    }
+
+    /// <summary>Domain parameters for a JOSE curve name (secp256k1, P-256, P-384).</summary>
+    internal static ECDomainParameters Domain(string crv)
+    {
+        var curve = SecNamedCurves.GetByName(crv switch { "P-256" => "secp256r1", "P-384" => "secp384r1", _ => crv });
+        return new ECDomainParameters(curve.Curve, curve.G, curve.N, curve.H);
+    }
+
+    private static T Decode<T>(Func<T> decode, string what)
+    {
+        try
+        {
+            return decode();
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException or ArithmeticException or CryptographicException)
+        {
+            throw new InvalidOperationException($"invalid {what}: {e.Message}", e);
+        }
     }
 }

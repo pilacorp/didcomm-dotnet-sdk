@@ -1,16 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Newtonsoft.Json.Linq;
 using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
-using VDS.RDF;
 using VDS.RDF.JsonLd;
-using VDS.RDF.JsonLd.Syntax;
-using VDS.RDF.Parsing;
 using Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
@@ -32,23 +27,33 @@ public static class Canonicalizer
         ArgumentNullException.ThrowIfNull(document);
 
         var documentWithoutProof = RemoveProofField(document);
-        var standardized = CredentialHelper.StandardizeToJsonLd(documentWithoutProof, legacyStringScalars);
-        var jsonString = JsonSerializer.Serialize(standardized);
+        if (legacyStringScalars)
+        {
+            return CanonicalizeDocument(documentWithoutProof);
+        }
 
         // Go processor.Canonicalize: SafeMode (an undefined term fails instead of going unsigned), a dropped
         // @type/@id is refused, json-gold number literals, and an empty dataset is refused.
-        if (!legacyStringScalars)
-        {
-            return SdJsonLd.Canonicalize(SdJsonLd.ParseJson(jsonString));
-        }
+        var json = JsonSerializer.Serialize(CredentialHelper.StandardizeToJsonLd(documentWithoutProof));
+        return SdJsonLd.Canonicalize(SdJsonLd.ParseJson(json));
+    }
 
-        // Legacy (Go CanonicalizeDocument): SafeMode stays off, so undefined terms are dropped, but
-        // remote-context, term and blank-node-work bounds apply.
+    /// <summary>
+    /// Go processor.CanonicalizeDocument, the legacy lenient form for old hex proofs, JsonWebSignature2020 and
+    /// anchored hashes: scalars are typed strings/booleans, SafeMode is off (undefined terms are dropped) and an
+    /// empty result is accepted. The remote-context, term and blank-node bounds apply. The whole document,
+    /// proof included, is canonicalized. Never use it to issue Data Integrity proofs.
+    /// </summary>
+    public static byte[] CanonicalizeDocument(Dictionary<string, object?> document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var json = JsonSerializer.Serialize(CredentialHelper.StandardizeToJsonLd(document, legacyStringScalars: true));
         return ContextBudget.Guard("failed to normalize document", () =>
         {
-            var options = ContextBudget.NewOptions(JToken.Parse(jsonString));
-            var store = ParseJsonLdToRdf(jsonString, options);
-            return Encoding.UTF8.GetBytes(BlankNodeWork.Normalize(store).SerializedNQuads);
+            var parsed = SdJsonLd.ParseJson(json);
+            var expanded = JsonLdProcessor.Expand(parsed, ContextBudget.NewOptions(parsed));
+            var quads = JsonLdToRdf.Convert(expanded, strict: false);
+            return Encoding.UTF8.GetBytes(string.Concat(BlankNodeWork.Normalize(quads).Lines));
         });
     }
 
@@ -71,14 +76,5 @@ public static class Canonicalizer
         return document
             .Where(kvp => kvp.Key != "proof")
             .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-    }
-
-    private static TripleStore ParseJsonLdToRdf(string jsonString, JsonLdProcessorOptions options)
-    {
-        var store = new TripleStore();
-        var parser = new JsonLdParser(options);
-        using var reader = new StringReader(jsonString);
-        parser.Load(store, reader);
-        return store;
     }
 }

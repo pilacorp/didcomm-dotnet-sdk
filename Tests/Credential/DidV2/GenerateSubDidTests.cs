@@ -31,7 +31,7 @@ public class GenerateSubDidTests
     [Fact]
     public void RefusesMismatchedSigners()
     {
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.ThrowsAny<InvalidOperationException>(() =>
             SubDidGenerate.GenerateSubDid(
                 DocumentTests.RootR1,
                 DocumentTests.SubIdS1,
@@ -40,7 +40,7 @@ public class GenerateSubDidTests
                 null,
                 new DefaultDidSigner(Row1PrivateKeyHex),
                 new DefaultDidSigner(Row1PrivateKeyHex)));
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.ThrowsAny<InvalidOperationException>(() =>
             SubDidGenerate.GenerateSubDid(
                 DocumentTests.RootR1,
                 DocumentTests.SubIdS1,

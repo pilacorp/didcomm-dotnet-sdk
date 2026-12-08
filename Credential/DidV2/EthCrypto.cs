@@ -43,7 +43,7 @@ public static class EthCrypto
 
     public static string AddressFromPublicKeyHex(string publicKeyHex)
     {
-        var uncompressed = DecompressSecp256k1(Hex.ToBytes(publicKeyHex));
+        var uncompressed = DecompressSecp256k1(Hex.Decode(publicKeyHex));
         var hash = Keccak256(uncompressed[1..]);
         return Hex.ToAddress(Hex.ToHex(hash[12..]));
     }
@@ -51,13 +51,9 @@ public static class EthCrypto
     public static byte[] DecompressSecp256k1(byte[] bytes)
     {
         var curve = SecNamedCurves.GetByName("secp256k1");
-        if (bytes.Length == 33 && (bytes[0] == 0x02 || bytes[0] == 0x03))
+        if ((bytes.Length == 33 && (bytes[0] == 0x02 || bytes[0] == 0x03)) || (bytes.Length == 65 && bytes[0] == 0x04))
         {
-            return curve.Curve.DecodePoint(bytes).GetEncoded(false);
-        }
-        if (bytes.Length == 65 && bytes[0] == 0x04)
-        {
-            return bytes;
+            return curve.Curve.DecodePoint(bytes).GetEncoded(false); // refuses a point off the curve
         }
         throw new InvalidOperationException(
             $"unsupported public key format: expected 33 bytes (compressed) or 65 bytes (uncompressed), got {bytes.Length} bytes");
@@ -129,6 +125,10 @@ public static class EthCrypto
         var curve = SecNamedCurves.GetByName("secp256k1");
         var r = new BcBigInt(1, signature65, 0, 32);
         var s = new BcBigInt(1, signature65, 32, 32);
+        if (r.SignValue == 0 || s.SignValue == 0 || r.CompareTo(curve.N) >= 0 || s.CompareTo(curve.N) >= 0)
+        {
+            throw new InvalidOperationException("invalid signature: r or s out of range");
+        }
         var compressed = new byte[33];
         compressed[0] = (byte)(recId % 2 == 0 ? 0x02 : 0x03);
         var rRaw = r.ToByteArrayUnsigned();

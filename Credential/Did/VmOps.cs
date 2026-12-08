@@ -1,3 +1,4 @@
+using System.Globalization;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.DidV2;
@@ -15,7 +16,7 @@ public static class VmOps
     {
         if (doc == null) return null;
         var target = DidDocuments.CanonicalVmId(doc.Id, idOrFragment);
-        return doc.VerificationMethod.FirstOrDefault(vm => DidDocuments.CanonicalVmId(doc.Id, vm.Id) == target);
+        return doc.VerificationMethod?.FirstOrDefault(vm => DidDocuments.CanonicalVmId(doc.Id, vm.Id) == target);
     }
 
     public static string AddVerificationMethod(DidDocument doc, VerificationMethodEntry vm, IReadOnlyList<string>? purposes = null)
@@ -50,7 +51,7 @@ public static class VmOps
         {
             throw new InvalidOperationException($"verification method with the same public key already exists: {existing}");
         }
-        doc.VerificationMethod.Add(next);
+        (doc.VerificationMethod ??= []).Add(next);
         if (next.Type == DidDocuments.MultikeyVmType) EnsureContext(doc, DidDocuments.CidContext);
         foreach (var p in purposes) AddPurpose(doc, p, next.Id);
         return next.Id;
@@ -136,13 +137,13 @@ public static class VmOps
 
     private static void EnsureContext(DidDocument doc, string ctx)
     {
-        if (!doc.Context.Contains(ctx)) doc.Context.Add(ctx);
+        if (!(doc.Context ??= []).Contains(ctx)) doc.Context.Add(ctx);
     }
 
     private static string FindByKeyFingerprint(DidDocument doc, string fp)
     {
         if (string.IsNullOrEmpty(fp)) return "";
-        return doc.VerificationMethod.FirstOrDefault(vm => KeyFingerprint(vm) == fp)?.Id ?? "";
+        return doc.VerificationMethod?.FirstOrDefault(vm => KeyFingerprint(vm) == fp)?.Id ?? "";
     }
 
     private static string KeyFingerprint(VerificationMethodEntry vm)
@@ -231,11 +232,12 @@ public static class VmOps
     private static string NextSequentialKid(DidDocument doc)
     {
         var maxN = 0;
-        foreach (var vm in doc.VerificationMethod)
+        foreach (var vm in doc.VerificationMethod ?? [])
         {
             var frag = vm.Id.StartsWith(doc.Id, StringComparison.Ordinal) ? vm.Id[doc.Id.Length..] : vm.Id;
             if (!frag.StartsWith("#key-", StringComparison.Ordinal)) continue;
-            if (int.TryParse(frag["#key-".Length..], out var n) && n > maxN) maxN = n;
+            // Go's strconv.Atoi: a sign is allowed, surrounding spaces are not.
+            if (int.TryParse(frag["#key-".Length..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) && n > maxN) maxN = n;
         }
         return $"{doc.Id}#key-{maxN + 1}";
     }

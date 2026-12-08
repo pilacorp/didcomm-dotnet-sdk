@@ -1,184 +1,139 @@
 using System.Text;
-using System.Text.Json;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vp;
 
 /// <summary>
-/// Helper functions for presentation serialization, embedded-credential
-/// verification and field extraction. Mirrors Go credential/vp presentation_helper.go.
+/// Helper functions for presentation serialization and embedded-credential
+/// verification. Mirrors Go credential/vp presentation_helper.go.
 /// </summary>
 internal static class PresentationHelper
 {
+    public static PresentationData ToData(IEnumerable<KeyValuePair<string, object?>> map)
+    {
+        var data = new PresentationData();
+        foreach (var (key, value) in map) data[key] = value!;
+        return data;
+    }
+
     /// <summary>
     /// Serializes PresentationContents into presentation data. Embedded
     /// credentials must already be signed (their Serialize is called here).
     /// </summary>
-    public static PresentationData SerializePresentationContents(PresentationContents vpc)
+    public static PresentationData SerializePresentationContents(PresentationContents vpc, List<object>? context = null)
     {
-        if (vpc == null)
-        {
-            throw new ArgumentNullException(nameof(vpc));
-        }
+        ArgumentNullException.ThrowIfNull(vpc);
+        context ??= vpc.Context;
 
-        if (vpc.Context.Count == 0 && string.IsNullOrEmpty(vpc.Id) && string.IsNullOrEmpty(vpc.Holder))
+        if (context.Count == 0 && string.IsNullOrEmpty(vpc.Id) && string.IsNullOrEmpty(vpc.Holder))
         {
             throw new ArgumentException("contents must have context, ID, or holder");
         }
 
-        var vpJson = new PresentationData();
-
-        if (vpc.Context.Count > 0)
-        {
-            vpJson["@context"] = Common.Util.Util.SerializeContexts(vpc.Context);
-        }
-        if (!string.IsNullOrEmpty(vpc.Id))
-        {
-            vpJson["id"] = vpc.Id;
-        }
-        if (vpc.Types.Count > 0)
-        {
-            vpJson["type"] = Common.Util.Util.SerializeTypes(vpc.Types);
-        }
-        if (!string.IsNullOrEmpty(vpc.Holder))
-        {
-            vpJson["holder"] = vpc.Holder;
-        }
-        if (vpc.ValidFrom != default)
-        {
-            vpJson["validFrom"] = vpc.ValidFrom.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ");
-        }
-        if (vpc.ValidUntil != default)
-        {
-            vpJson["validUntil"] = vpc.ValidUntil.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ");
-        }
+        var json = new Dictionary<string, object?>();
+        if (context.Count > 0) json["@context"] = CredentialHelper.SerializeContexts(context);
+        if (!string.IsNullOrEmpty(vpc.Id)) json["id"] = vpc.Id;
+        if (vpc.Types.Count > 0) json["type"] = Util.SerializeTypes(vpc.Types);
+        if (!string.IsNullOrEmpty(vpc.Holder)) json["holder"] = vpc.Holder;
+        if (vpc.ValidFrom != default) json["validFrom"] = CredentialHelper.FormatTime(vpc.ValidFrom);
+        if (vpc.ValidUntil != default) json["validUntil"] = CredentialHelper.FormatTime(vpc.ValidUntil);
         if (vpc.VerifiableCredentials.Count > 0)
         {
-            var credentialList = new List<object>(vpc.VerifiableCredentials.Count);
-            for (var i = 0; i < vpc.VerifiableCredentials.Count; i++)
+            json["verifiableCredential"] = vpc.VerifiableCredentials.Select((credential, i) =>
             {
-                var cred = vpc.VerifiableCredentials[i];
-                if (cred == null)
+                if (credential == null) throw new ArgumentException($"credential at index {i} is nil");
+                try
                 {
-                    throw new ArgumentException($"credential at index {i} is nil");
+                    return credential.Serialize();
                 }
-                credentialList.Add(cred.Serialize());
-            }
-            vpJson["verifiableCredential"] = credentialList;
+                catch (InvalidOperationException e)
+                {
+                    throw new InvalidOperationException($"failed to serialize credential {i}: {e.Message}", e);
+                }
+            }).ToList();
         }
 
-        return vpJson;
+        return ToData((Dictionary<string, object?>)CredentialHelper.Model(json)!);
     }
 
     /// <summary>
-    /// Verifies every embedded credential's proof, forwarding the presentation's
-    /// resolver / offline / base-url plus any extra vc options. A caller-supplied
-    /// option wins because it is appended last.
+    /// Verifies every embedded credential with the presentation's resolver and
+    /// leeway, then the caller's vc options (which therefore win).
     /// </summary>
     public static void VerifyCredentials(PresentationData data, PresentationOptions options)
     {
-        if (!data.TryGetValue("verifiableCredential", out var raw) || raw == null)
+        var credentials = ParseCredentials(data);
+        if (credentials.Count == 0)
         {
             throw new InvalidOperationException("credential input is nil");
         }
 
-        var items = AsList(raw);
-        if (items.Count == 0)
+        var forwarded = new List<CredentialOpt>
         {
-            throw new InvalidOperationException("credential input is nil");
-        }
-
-        var forwarded = new List<CredentialOpt>();
-        if (options.Resolver != null)
-        {
-            forwarded.Add(CredentialOpts.WithResolver(options.Resolver));
-        }
-        else
-        {
-            forwarded.Add(CredentialOpts.WithBaseUrl(options.DidBaseUrl));
-        }
-        if (options.IsOffline)
-        {
-            forwarded.Add(CredentialOpts.WithOffline());
-        }
+            options.Resolver != null
+                ? CredentialOpts.WithResolver(options.Resolver)
+                : CredentialOpts.WithBaseUrl(options.DidBaseUrl),
+            CredentialOpts.WithLeeway(options.Leeway),
+        };
+        if (options.IsOffline) forwarded.Add(CredentialOpts.WithOffline());
         forwarded.AddRange(options.VcOpts);
 
-        for (var i = 0; i < items.Count; i++)
+        for (var i = 0; i < credentials.Count; i++)
         {
-            var item = items[i];
-            if (item == null)
-            {
-                throw new InvalidOperationException($"credential at index {i} is nil");
-            }
-
-            byte[] rawCred = item is string s
-                ? Encoding.UTF8.GetBytes(s)
-                : Encoding.UTF8.GetBytes(JsonSerializer.Serialize(item));
-
-            ICredential cred;
             try
             {
-                cred = Vc.Credential.ParseCredential(rawCred);
+                credentials[i].Verify(forwarded.ToArray());
             }
-            catch (Exception ex)
+            catch (Exception e)
             {
-                throw new InvalidOperationException($"failed to parse credential at index {i}: {ex.Message}", ex);
-            }
-
-            try
-            {
-                cred.Verify(forwarded.ToArray());
-            }
-            catch (Exception ex)
-            {
-                throw new InvalidOperationException($"failed to verify credential at index {i}: {ex.Message}", ex);
+                throw new InvalidOperationException($"failed to verify credential at index {i}: {e.Message}", e);
             }
         }
     }
 
-    /// <summary>
-    /// Returns the value at a dot-notation path, or null if any segment is missing
-    /// or a non-object is traversed.
-    /// </summary>
-    public static object? ExtractFieldFromMap(PresentationData data, string path)
+    // The members Go's parsePresentationContents insists on before it verifies anything.
+    private static List<ICredential> ParseCredentials(PresentationData data)
     {
-        object? current = data;
-        foreach (var part in path.Split('.'))
+        var members = (Dictionary<string, object?>)CredentialHelper.Model(data)!;
+
+        if (members.GetValueOrDefault("@context") is List<object?> context
+            && context.Any(c => c is not (string or Dictionary<string, object?>)))
         {
-            switch (current)
+            throw new InvalidOperationException("failed to parse presentation contents: unsupported context type");
+        }
+        if (members.GetValueOrDefault("type") is not (string or List<object?>))
+        {
+            throw new InvalidOperationException("failed to parse presentation contents: unsupported type field");
+        }
+        foreach (var name in new[] { "validFrom", "validUntil" })
+        {
+            if (members.GetValueOrDefault(name) is string time && !Rfc3339.TryParse(time, out _))
             {
-                case IDictionary<string, object> dict:
-                    if (!dict.TryGetValue(part, out current))
-                    {
-                        return null;
-                    }
-                    break;
-                case JsonElement je when je.ValueKind == JsonValueKind.Object:
-                    if (!je.TryGetProperty(part, out var child))
-                    {
-                        return null;
-                    }
-                    current = child;
-                    break;
-                default:
-                    return null;
+                throw new InvalidOperationException($"failed to parse presentation contents: failed to parse {name}");
             }
         }
-        return current;
-    }
 
-    private static List<object?> AsList(object raw)
-    {
-        if (raw is JsonElement je)
+        // A single value is as valid as an array (VCDM 2.0).
+        var items = members.GetValueOrDefault("verifiableCredential") switch
         {
-            return je.ValueKind == JsonValueKind.Array
-                ? je.EnumerateArray().Select(e => (object?)e).ToList()
-                : new List<object?> { je };
-        }
-        if (raw is not string && raw is System.Collections.IEnumerable en)
+            null => new List<object?>(),
+            List<object?> list => list,
+            var one => [one],
+        };
+        return items.Select((item, i) =>
         {
-            return en.Cast<object?>().ToList();
-        }
-        return new List<object?> { raw };
+            if (item == null) throw new InvalidOperationException($"credential at index {i} is nil");
+            try
+            {
+                return Vc.Credential.ParseCredential(item is string token
+                    ? Encoding.UTF8.GetBytes(token)
+                    : CredentialHelper.GoJson(item));
+            }
+            catch (Exception e)
+            {
+                throw new InvalidOperationException($"failed to parse credential at index {i}: {e.Message}", e);
+            }
+        }).ToList();
     }
 }

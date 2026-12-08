@@ -18,21 +18,20 @@ public static class SubDidDocument
 
     public static string SubDidFor(string rootDid, string publicKeyHex)
     {
-        var bytes = Hex.Decode(publicKeyHex);
-        if (!(bytes.Length == 33 && (bytes[0] == 0x02 || bytes[0] == 0x03)))
-        {
-            throw new InvalidOperationException("subdid: public key must be a point on secp256k1");
-        }
-        CheckDid(rootDid);
-        var addr = EthCrypto.AddressFromPublicKeyHex(publicKeyHex);
+        string addr;
+        try { addr = EthCrypto.AddressFromPublicKeyHex(publicKeyHex); }
+        catch (ArgumentException e) { throw new InvalidOperationException("subdid: public key must be a point on secp256k1", e); }
+        Check(rootDid, "root DID");
         return DidPrefix(rootDid) + addr;
     }
 
     public static void ValidateSubDid(DidDocument doc, string rootDid)
     {
-        DidV2Document.ValidateDidDocument(doc);
-        CheckDid(doc.Id);
-        CheckDid(rootDid);
+        if (doc == null) throw new InvalidOperationException("subdid: document is nil");
+        try { DidV2Document.ValidateDidDocument(doc); }
+        catch (InvalidOperationException e) { throw new InvalidOperationException($"subdid: {e.Message}", e); }
+        Check(doc.Id, "document id");
+        Check(rootDid, "root DID");
         if (DidPrefix(doc.Id) != DidPrefix(rootDid))
         {
             throw new InvalidOperationException($"subdid: {doc.Id} and root {rootDid} have different prefixes");
@@ -42,7 +41,7 @@ public static class SubDidDocument
         {
             throw new InvalidOperationException($"subdid: controller \"{doc.Controller}\" is not the root DID {rootDid}");
         }
-        foreach (var vm in doc.VerificationMethod)
+        foreach (var vm in doc.VerificationMethod ?? [])
         {
             if (!vm.Id.StartsWith(doc.Id + "#", StringComparison.Ordinal))
             {
@@ -56,6 +55,12 @@ public static class SubDidDocument
     public static void CheckDid(string s)
     {
         if (!DidPattern.IsMatch(s)) throw new InvalidOperationException($"\"{s}\" does not match {DidPattern}");
+    }
+
+    private static void Check(string did, string what)
+    {
+        try { CheckDid(did); }
+        catch (InvalidOperationException e) { throw new InvalidOperationException($"subdid: {what}: {e.Message}", e); }
     }
 
     public static string DidPrefix(string s) => s[..(s.LastIndexOf(':') + 1)];
@@ -79,7 +84,9 @@ public static class SubDidDocument
         {
             throw new InvalidOperationException("subdid: #key-1 publicKeyHex must be a lowercase compressed secp256k1 key");
         }
-        var address = EthCrypto.AddressFromPublicKeyHex(vm.PublicKeyHex);
+        string address;
+        try { address = EthCrypto.AddressFromPublicKeyHex(vm.PublicKeyHex); }
+        catch (ArgumentException e) { throw new InvalidOperationException($"subdid: #key-1: {e.Message}", e); }
         if (address != DidAddress(doc.Id))
         {
             throw new InvalidOperationException($"subdid: #key-1 belongs to {address}, not to {doc.Id}");

@@ -4,6 +4,7 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
 public static class RevocationReasons
 {
+    public const string Superseded = "superseded";
     public const string KeyCompromise = "keyCompromise";
 
     public static bool IsHardRevocationReason(string? reason) =>
@@ -74,49 +75,44 @@ public enum VerificationMethodKeyKind
 {
     P256,
     Secp256k1,
-    Unknown
+    Unknown,
+    Rsa
 }
 
 public static class VerificationMethodKeyKindExtensions
 {
+    /// <summary>Go VMKeyKind: decided by the key material only, never by the method's type string.</summary>
     public static VerificationMethodKeyKind FromEntry(VerificationMethodEntry? vm)
     {
         if (vm == null)
         {
             return VerificationMethodKeyKind.Unknown;
         }
-        if (vm.PublicKeyJwk != null)
+        if (vm.PublicKeyJwk is { } jwk)
         {
-            if (vm.PublicKeyJwk.Crv == "P-256")
+            return (jwk.Kty, jwk.Crv) switch
             {
-                return VerificationMethodKeyKind.P256;
-            }
-            if (vm.PublicKeyJwk.Crv == "secp256k1")
-            {
-                return VerificationMethodKeyKind.Secp256k1;
-            }
-            return VerificationMethodKeyKind.Unknown;
+                ("EC", "secp256k1") => VerificationMethodKeyKind.Secp256k1,
+                ("EC", "P-256") => VerificationMethodKeyKind.P256,
+                ("RSA", _) => VerificationMethodKeyKind.Rsa,
+                _ => VerificationMethodKeyKind.Unknown
+            };
+        }
+        if (!string.IsNullOrEmpty(vm.PublicKeyHex))
+        {
+            return VerificationMethodKeyKind.Secp256k1;
         }
         if (!string.IsNullOrEmpty(vm.PublicKeyMultibase))
         {
             try
             {
-                return Multikey.KindFromMultibase(vm.PublicKeyMultibase);
+                Multikey.PublicKeyFromMultibase(vm.PublicKeyMultibase); // P-256 only, point checked
+                return VerificationMethodKeyKind.P256;
             }
-            catch
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException)
             {
                 return VerificationMethodKeyKind.Unknown;
             }
-        }
-        if (!string.IsNullOrEmpty(vm.PublicKeyHex))
-        {
-            if (!string.IsNullOrEmpty(vm.Type)
-                && vm.Type != "EcdsaSecp256k1VerificationKey2019"
-                && vm.Type != "EcdsaSecp256k1Signature2019")
-            {
-                return VerificationMethodKeyKind.Unknown;
-            }
-            return VerificationMethodKeyKind.Secp256k1;
         }
         return VerificationMethodKeyKind.Unknown;
     }

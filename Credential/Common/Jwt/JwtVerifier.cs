@@ -1,7 +1,8 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Org.BouncyCastle.Crypto.Parameters;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
@@ -33,8 +34,7 @@ public static class JwtVerifier
             throw new InvalidOperationException("document resolver is not configured");
         }
 
-        var token = tokenString.Trim().Trim('"');
-        var parts = token.Split('.');
+        var parts = tokenString.Split('.');
         if (parts.Length != 3)
         {
             throw new InvalidOperationException("invalid JWT format");
@@ -58,19 +58,22 @@ public static class JwtVerifier
         // come from the payload, never from the attacker-chosen kid.
         var body = DecodeJson(parts[1], "payload");
         var purpose = JwtProofPurpose(header, body);
-        var signer = JwtSigner(body, purpose);
+        var signer = SignerDid(body, purpose);
 
         // Resolve the document for the signer the body names; FindVerificationMethod
         // then rejects a kid that does not belong to that signer's document.
         var doc = resolver.ResolveDocument(signer)
             ?? throw new InvalidOperationException($"failed to resolve DID document for '{signer}'");
-        var vm = FindVerificationMethod(doc, kid);
+        // Exact id match: a fragment-only kid is not accepted.
+        var vm = ResolveSigningVm.FindVerificationMethod(doc, kid);
 
         // The header must not claim an algorithm the method's key cannot produce.
         var kind = VerificationMethodKeyKindExtensions.FromEntry(vm);
-        var wantAlg = AlgForKeyKind(kind)
-            ?? throw new InvalidOperationException(
-                $"verification method '{vm.Id}' has an unsupported key type for JWT");
+        if (kind == VerificationMethodKeyKind.Unknown)
+        {
+            throw new InvalidOperationException($"verification method '{vm.Id}' has an unrecognized key type");
+        }
+        var wantAlg = AlgForKeyKind(kind);
         if (alg != wantAlg)
         {
             throw new InvalidOperationException(
@@ -96,10 +99,8 @@ public static class JwtVerifier
                 $"invalid signature length: got {signature.Length}, want 64");
         }
 
-        // alg was matched to the key kind above; ES256K (secp256k1) and ES256
-        // (P-256) share the same raw ECDSA check over SHA-256(signingString).
-        var digest = Canonicalizer.ComputeDigest(Encoding.UTF8.GetBytes(signingString));
-        if (!EcdsaRawVerifier.Verify(publicKey, digest, signature))
+        // alg was matched to the key kind above.
+        if (!VerifyEcdsa(signingString, signature, publicKey))
         {
             throw new InvalidOperationException("JWT signature verification failed");
         }
@@ -116,26 +117,21 @@ public static class JwtVerifier
         StrictPurposeCheck.Enforce(doc, vm, purpose, issuedAt ?? "");
     }
 
-    private static string? AlgForKeyKind(VerificationMethodKeyKind kind) => kind switch
+    /// <summary>The JOSE algorithm for a key kind; RSA and unknown keys are refused.</summary>
+    public static string AlgForKeyKind(VerificationMethodKeyKind kind) => kind switch
     {
         VerificationMethodKeyKind.P256 => AlgES256,
         VerificationMethodKeyKind.Secp256k1 => AlgES256K,
-        _ => null
+        _ => throw new InvalidOperationException($"key kind {kind} is not supported for JWT")
     };
 
-    private static VerificationMethodEntry FindVerificationMethod(DidDocument doc, string kid)
-    {
-        var want = ResolveSigningVm.NormalizeVerificationMethodUrl(doc.Id, kid);
-        foreach (var vm in doc.VerificationMethod)
-        {
-            if (vm.Id == want)
-            {
-                return vm;
-            }
-        }
-        throw new InvalidOperationException(
-            $"verification method '{kid}' not found in DID '{doc.Id}' document");
-    }
+    /// <summary>
+    /// A 64-byte r||s over SHA-256(signingString) on whatever curve the key is on (ES256K and ES256 differ only
+    /// in that). High-S is accepted, as Go does.
+    /// </summary>
+    public static bool VerifyEcdsa(string signingString, byte[] signature, ECPublicKeyParameters publicKey) =>
+        signature.Length == 64 && EcdsaRawVerifier.Verify(
+            publicKey, Canonicalizer.ComputeDigest(Encoding.UTF8.GetBytes(signingString)), signature);
 
     // --- proof purpose -------------------------------------------------------
 
@@ -224,7 +220,7 @@ public static class JwtVerifier
 
     // --- signer --------------------------------------------------------------
 
-    private static string JwtSigner(Dictionary<string, JsonElement> body, string purpose)
+    private static string SignerDid(Dictionary<string, JsonElement> body, string purpose)
     {
         var field = purpose == "assertionMethod" ? "issuer" : "holder";
 
@@ -245,8 +241,8 @@ public static class JwtVerifier
         // never sees, letting a signer name the victim under an unchecked key.
         foreach (var k in doc.Keys)
         {
-            if (!k.Equals(field, StringComparison.Ordinal)
-                && k.Equals(field, StringComparison.OrdinalIgnoreCase))
+            // Go's strings.EqualFold also folds U+017F to 's'; OrdinalIgnoreCase does not.
+            if (k != field && k.Replace('\u017f', 's').Equals(field, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
                     $"JWT carries \"{k}\", which differs from {field} only by case");
@@ -293,27 +289,10 @@ public static class JwtVerifier
 
     // --- misc ---------------------------------------------------------------
 
-    // Port of Go jwtutil.NumericClaim for iat: absent or null is "no iat"; a
-    // number is truncated to whole seconds; any other type, or a value <= 0,
-    // fails the whole JWT whether or not revocation applies.
-    private static string? JwtIssuedAt(Dictionary<string, JsonElement> body)
-    {
-        if (!body.TryGetValue("iat", out var iat) || iat.ValueKind == JsonValueKind.Null)
-        {
-            return null;
-        }
-        if (iat.ValueKind != JsonValueKind.Number)
-        {
-            throw new InvalidOperationException($"invalid iat type: {iat.ValueKind}");
-        }
-        var sec = Math.Truncate(iat.GetDouble());
-        if (sec <= 0 || sec > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
-        {
-            throw new InvalidOperationException($"invalid iat value: {iat.GetRawText()}");
-        }
-        return DateTimeOffset.FromUnixTimeSeconds((long)sec).UtcDateTime
-            .ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-    }
+    private static string? JwtIssuedAt(Dictionary<string, JsonElement> body) =>
+        JwtClaims.NumericClaim(JsonSerializer.SerializeToElement(body), "iat") is { } seconds
+            ? Rfc3339.FormatUtcSeconds(DateTimeOffset.FromUnixTimeSeconds(seconds))
+            : null;
 
     private static Dictionary<string, JsonElement> DecodeJson(string b64, string what)
     {

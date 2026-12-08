@@ -65,46 +65,25 @@ public static class AbiCodec
     public static (List<string> Dids, List<BigInteger> Indexes, List<string> Roots) DecodeWriterData(byte[] data)
     {
         if (data.Length < 96) throw new InvalidOperationException("event data too short");
-        var off0 = (int)ReadUint(data, 0);
-        var off1 = (int)ReadUint(data, 32);
-        var off2 = (int)ReadUint(data, 64);
-        var dids = ReadAddressArray(data, off0);
-        var indexes = ReadUintArray(data, off1);
-        var roots = ReadBytes32Array(data, off2);
+        var dids = ReadArray(data, 0).Select(w => Hex.ToHex(w[12..])).ToList();
+        var indexes = ReadArray(data, 32).Select(w => new BigInteger(w, isUnsigned: true, isBigEndian: true)).ToList();
+        var roots = ReadArray(data, 64).Select(w => Hex.ToHex(w)).ToList();
         return (dids, indexes, roots);
     }
 
     private static BigInteger ReadUint(byte[] data, int offset) =>
-        new(data.AsSpan(offset, 32).ToArray(), isUnsigned: true, isBigEndian: true);
+        new(data.AsSpan(offset, 32), isUnsigned: true, isBigEndian: true);
 
-    private static List<string> ReadAddressArray(byte[] data, int offset)
+    // The words of the dynamic array whose offset is at headAt. The data comes from a node: both the offset
+    // and the length are bounded by it before anything is allocated.
+    private static IEnumerable<byte[]> ReadArray(byte[] data, int headAt)
     {
-        var n = (int)ReadUint(data, offset);
-        var list = new List<string>(n);
-        for (var i = 0; i < n; i++)
-        {
-            list.Add(Hex.ToAddress(Hex.ToHex(data.AsSpan(offset + 32 + i * 32, 32).ToArray())));
-        }
-        return list;
-    }
-
-    private static List<BigInteger> ReadUintArray(byte[] data, int offset)
-    {
-        var n = (int)ReadUint(data, offset);
-        var list = new List<BigInteger>(n);
-        for (var i = 0; i < n; i++) list.Add(ReadUint(data, offset + 32 + i * 32));
-        return list;
-    }
-
-    private static List<string> ReadBytes32Array(byte[] data, int offset)
-    {
-        var n = (int)ReadUint(data, offset);
-        var list = new List<string>(n);
-        for (var i = 0; i < n; i++)
-        {
-            list.Add(Hex.ToHex(data.AsSpan(offset + 32 + i * 32, 32).ToArray()));
-        }
-        return list;
+        var offset = ReadUint(data, headAt);
+        if (offset > data.Length - 32) throw new InvalidOperationException("event data: array offset out of bounds");
+        var start = (int)offset + 32;
+        var n = ReadUint(data, (int)offset);
+        if (n > (data.Length - start) / 32) throw new InvalidOperationException("event data: array length out of bounds");
+        return Enumerable.Range(0, (int)n).Select(i => data[(start + i * 32)..(start + i * 32 + 32)]);
     }
 
     private static byte[] ToBe(BigInteger value)

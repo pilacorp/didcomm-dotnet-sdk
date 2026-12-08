@@ -1,7 +1,11 @@
+using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Newtonsoft.Json.Linq;
 using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
+using Pila.CredentialSdk.DidComm.Credential.Common.JsonMap;
+using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Xunit;
 using Sd = Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd.EcdsaSd;
 
@@ -291,5 +295,102 @@ public class EcdsaSdTests
             Assert.NotNull(message);
             Assert.True(message!.Length <= 1024, $"{message.Length} bytes");
         }
+    }
+
+    // ---- Phase 8: verify base & derived proofs through the credential path (JsonMap.VerifyProof),
+    // wiring ecdsa-sd-2023 end-to-end (was NotSupportedException). Uses the W3C issuer key in a
+    // resolved DID document; checked at the JsonMap layer so the issuer<->signer binding (a
+    // VC-layer policy) does not reject the W3C vector whose issuer != the did:key signer.
+
+    private static IDidDocumentResolver W3CIssuerResolver()
+    {
+        var vm = Expected()["proofConfig"]!["verificationMethod"]!.Value<string>()!;
+        var did = vm[..vm.IndexOf('#')];
+        var doc = new DidDocument
+        {
+            Id = did,
+            VerificationMethod = new List<VerificationMethodEntry>
+            {
+                new()
+                {
+                    Id = vm, Type = "Multikey", Controller = did,
+                    PublicKeyMultibase = Keys()["baseKeyPair"]!["publicKeyMultibase"]!.Value<string>()!
+                }
+            },
+            AssertionMethod = new List<string> { vm }
+        };
+        return new MemoryDidDocumentResolver(doc);
+    }
+
+    private static JsonMap MapWith(JObject document, string proofValue)
+    {
+        // Parse with DateParseHandling.None so `created` stays a raw ISO string (Newtonsoft's
+        // default would coerce it to a DateTime and re-render it in a non-ISO form).
+        var exp = (JObject)Newtonsoft.Json.JsonConvert.DeserializeObject<JObject>(Read("expected.json"),
+            new Newtonsoft.Json.JsonSerializerSettings { DateParseHandling = Newtonsoft.Json.DateParseHandling.None })!;
+        var pc = exp["proofConfig"]!;
+        var full = (JObject)document.DeepClone();
+        full["proof"] = new JObject
+        {
+            ["type"] = "DataIntegrityProof",
+            ["cryptosuite"] = "ecdsa-sd-2023",
+            ["created"] = pc["created"]!.Value<string>(),
+            ["verificationMethod"] = pc["verificationMethod"]!.Value<string>(),
+            ["proofPurpose"] = "assertionMethod",
+            ["proofValue"] = proofValue
+        };
+        return JsonSerializer.Deserialize<JsonMap>(full.ToString(Newtonsoft.Json.Formatting.None))!;
+    }
+
+    [Fact]
+    public void VerifyProof_BaseProof_ThroughJsonMap()
+    {
+        var map = MapWith(Cred(), Expected()["baseProofValue"]!.Value<string>()!);
+        Assert.True(map.VerifyProof(W3CIssuerResolver()));
+    }
+
+    [Fact]
+    public void VerifyProof_DerivedProof_ThroughJsonMap()
+    {
+        var reveal = JObject.Parse(Read("reveal.json"));
+        var derivedPv = Expected()["derived"]!["derivedProofValue"]!.Value<string>()!;
+        var map = MapWith(reveal, derivedPv);
+        Assert.True(map.VerifyProof(W3CIssuerResolver()));
+    }
+
+    // DI-1c: JSON Pointer selection rules (parity doc §"JSON Pointer selection", line 344).
+    // An integer piece is an array index only, never an object key; `01` and `+1` are index 1;
+    // Go uses strconv.Atoi, so a whitespace-wrapped token (" 1") is a KEY, not an index.
+    private static readonly JObject PointerDoc = new()
+    {
+        ["arr"] = new JArray("a", "b", "c"),
+        ["obj"] = new JObject { ["0"] = "x", [" 1"] = "y" },
+    };
+
+    [Theory]
+    [InlineData("/arr/1", true)]    // plain index
+    [InlineData("/arr/01", true)]   // leading zero accepted as 1
+    [InlineData("/arr/+1", true)]   // leading plus accepted as 1
+    [InlineData("/arr/0", true)]
+    [InlineData("/obj/0", false)]   // integer piece never matches object key "0"
+    [InlineData("/arr/ 1", false)]  // whitespace token is a key; array has no such key
+    [InlineData("/obj/ 1", true)]   // whitespace token IS a valid object key here
+    [InlineData("/arr/3", false)]   // out of range
+    public void JsonPointer_SelectionRules(string pointer, bool matches)
+    {
+        var check = Record.Exception(() => Sd.CheckPointers(PointerDoc, new[] { pointer }));
+        if (matches) Assert.Null(check);
+        else Assert.IsType<System.InvalidOperationException>(check);
+    }
+
+    [Fact]
+    public void VerifyProof_DerivedProof_TamperedRevealDoc_Fails()
+    {
+        var reveal = JObject.Parse(Read("reveal.json"));
+        // Flip a revealed, non-mandatory statement: the ephemeral-key signature must no longer match.
+        reveal["credentialSubject"]!["name"] = "Tampered Name";
+        var derivedPv = Expected()["derived"]!["derivedProofValue"]!.Value<string>()!;
+        var map = MapWith(reveal, derivedPv);
+        Assert.ThrowsAny<System.Exception>(() => map.VerifyProof(W3CIssuerResolver()));
     }
 }

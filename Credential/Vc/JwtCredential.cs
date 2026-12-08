@@ -1,379 +1,255 @@
 using System.Text;
 using System.Text.Json;
-using Org.BouncyCastle.Asn1.Sec;
-using Org.BouncyCastle.Math;
-using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Jwt;
-using Pila.CredentialSdk.DidComm.Credential.Common.Util;
-using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
-using Pila.CredentialSdk.DidComm.Credential.Vc;
+using Pila.CredentialSdk.DidComm.Credential.Common.SdJwt;
+using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
+using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vc;
 
 /// <summary>
-/// JWT Verifiable Credential implementation.
+/// Selective disclosure was asked of the VC 1.1 JWT path, which does not support it (Go ErrSDJWTRequiresJOSE).
 /// </summary>
-public class JwtCredential : ICredential
+public sealed class SdJwtRequiresJoseException : InvalidOperationException
 {
-    private string _signingInput; // JWT header.payload (base64 encoded)
-    private Dictionary<string, object> _payloadData; // Parsed payload as CredentialData
-    private string _signature; // JWT signature (if signed)
-    private readonly VerificationMethodKeyKind _kind; // key kind the header names; Unknown for a parsed credential
+    public const string Reason =
+        "selective disclosure is supported only as vc+sd-jwt; use NewJoseCredential / ParseJoseCredential";
 
-    private JwtCredential(string signingInput, Dictionary<string, object> payloadData, string signature = "",
-        VerificationMethodKeyKind kind = VerificationMethodKeyKind.Unknown)
+    public SdJwtRequiresJoseException(string? context = null)
+        : base(context == null ? Reason : $"{context}: {Reason}")
     {
-        _signingInput = signingInput;
-        _payloadData = payloadData;
-        _signature = signature;
-        _kind = kind;
+    }
+}
+
+/// <summary>
+/// The one signature a JWT or vc+jwt credential holds, and the signing calls both share.
+/// </summary>
+public abstract class TokenCredential : ICredential
+{
+    private protected readonly string SigningInput; // base64url(header) "." base64url(payload)
+    private protected string Signature;
+    private readonly SigningKey _signingKey; // empty for a parsed token: only the signature shape is checked
+    private protected CredentialData Document = new(); // the credential the token secures
+
+    private protected TokenCredential(string signingInput, string signature, SigningKey? signingKey)
+    {
+        SigningInput = signingInput;
+        Signature = signature;
+        _signingKey = signingKey ?? new SigningKey();
+    }
+
+    /// <summary>base64url(header JSON) "." base64url(payload JSON), the header and payload sorted as Go writes them.</summary>
+    private protected static string EncodeSigningInput(SigningKey key, string typ, object payload)
+    {
+        var header = new Dictionary<string, object?> { ["alg"] = key.Alg, ["kid"] = key.Id, ["typ"] = typ };
+        return U.Base64UrlEncode(CredentialHelper.GoJson(header)) + "." + U.Base64UrlEncode(CredentialHelper.GoJson(payload));
+    }
+
+    /// <summary>Signs with a raw secp256k1 private-key hex. For a P-256 key use <see cref="AddProofByProvider"/>.</summary>
+    public void AddProof(string privateKeyHex, params CredentialOpt[] opts) =>
+        AddProofByProvider(new DefaultProvider(privateKeyHex), opts);
+
+    /// <summary>
+    /// Signs SHA-256 of <see cref="GetSigningInput"/> with <paramref name="signer"/>. The result is checked against
+    /// the verification method the header names before it is stored.
+    /// </summary>
+    public void AddProofByProvider(ISignerProvider signer, params CredentialOpt[] opts)
+    {
+        ArgumentNullException.ThrowIfNull(signer);
+        PrepareSigning(opts);
+        var digest = System.Security.Cryptography.SHA256.HashData(GetSigningInput());
+        Signature = _signingKey.Accept(SigningInput, signer.Sign(digest));
+    }
+
+    /// <summary>The ASCII bytes a signature must cover; pair with <see cref="AddCustomProof"/> to sign outside the SDK.</summary>
+    public byte[] GetSigningInput() => Encoding.UTF8.GetBytes(SigningInput);
+
+    /// <summary>Attaches <see cref="Proof.Signature"/>, a raw r||s made over <see cref="GetSigningInput"/>.</summary>
+    public void AddCustomProof(Proof proof, params CredentialOpt[] opts)
+    {
+        ArgumentNullException.ThrowIfNull(proof);
+        if (proof.Signature == null || proof.Signature.Length == 0)
+        {
+            throw new ArgumentException("proof signature cannot be empty");
+        }
+        PrepareSigning(opts);
+        Signature = _signingKey.Accept(SigningInput, proof.Signature);
+    }
+
+    private void PrepareSigning(CredentialOpt[] opts)
+    {
+        var options = Credential.GetOptions(opts);
+        if (options.VerificationMethodKey.Length > 0)
+        {
+            throw new InvalidOperationException(
+                "WithVerificationMethodKey cannot be applied when signing a JWT: the header's kid was fixed when the token was built; pass the option to the constructor");
+        }
+        if (options.HasSdOptions)
+        {
+            throw new InvalidOperationException(
+                "SD-JWT options cannot be applied when signing: the disclosures were fixed when the token was built; pass them to NewJoseCredential");
+        }
+        if (Signature.Length > 0 && !options.IsReplaceProof)
+        {
+            throw new InvalidOperationException(
+                "credential is already signed; signing again would replace that signature; pass WithReplaceProof to do so deliberately");
+        }
+        options.IsVerifyProof = false;
+        ExecuteOptions(options);
+    }
+
+    public void Verify(params CredentialOpt[] opts)
+    {
+        var options = Credential.GetOptions(opts);
+        options.IsVerifyProof = true;
+        ExecuteOptions(options);
+    }
+
+    /// <summary>The token. Unsigned, it is header.payload, which the parsers refuse.</summary>
+    public virtual object Serialize() => Signature.Length == 0 ? SigningInput : SigningInput + "." + Signature;
+
+    public string Hash() => Signature.Length == 0
+        ? throw new InvalidOperationException("credential must be signed before hashing")
+        : CredentialHelper.Sha256Hex(Encoding.UTF8.GetBytes((string)Serialize()));
+
+    public byte[] GetContents() => CredentialHelper.GoJson(CredentialHelper.Model(Document));
+
+    public new abstract string GetType();
+
+    public object? ExtractField(string path) => CredentialHelper.ExtractField(Document, path);
+
+    private protected abstract void ExecuteOptions(CredentialOptions options);
+
+    private protected void VerifySignature(CredentialOptions options)
+    {
+        if (Signature.Length == 0)
+        {
+            throw new InvalidOperationException("credential is not signed");
+        }
+        // Only header.payload.signature: disclosures are outside the signature.
+        JwtVerifier.Verify(SigningInput + "." + Signature, options.RequireResolver());
+    }
+}
+
+/// <summary>
+/// VC 1.1 JWT credential: the document sits in the "vc" claim (Go vc.JWTCredential).
+/// </summary>
+public class JwtCredential : TokenCredential
+{
+    private readonly JsonElement _claims; // the whole payload, for exp / nbf
+
+    private JwtCredential(string signingInput, JsonElement claims, CredentialData document, string signature,
+        SigningKey? signingKey) : base(signingInput, signature, signingKey)
+    {
+        _claims = claims;
+        Document = document;
     }
 
     /// <summary>
-    /// Creates a new JWT credential from CredentialContents.
+    /// Creates an unsigned JWT credential. The issuer's DID is resolved here, so alg and kid name the real key.
     /// </summary>
     public static JwtCredential NewJwtCredential(CredentialContents vcc, params CredentialOpt[] opts)
     {
         var options = Credential.GetOptions(opts);
-
-        // Convert CredentialContents to CredentialData
-        var credentialData = CredentialHelper.SerializeCredentialContents(vcc);
-
-        // Extract other claims from credentialContents
-        var otherClaims = new Dictionary<string, object>();
-        if (!string.IsNullOrEmpty(vcc.Issuer))
+        // Refused before anything is built or resolved.
+        if (options.HasSdOptions)
         {
-            otherClaims["iss"] = vcc.Issuer;
-        }
-        if (vcc.Subject.Count > 0 && !string.IsNullOrEmpty(vcc.Subject[0].Id))
-        {
-            otherClaims["sub"] = vcc.Subject[0].Id;
-        }
-        if (vcc.ValidUntil != default(DateTime))
-        {
-            otherClaims["exp"] = ((DateTimeOffset)vcc.ValidUntil.ToUniversalTime()).ToUnixTimeSeconds();
-        }
-        if (vcc.ValidFrom != default(DateTime))
-        {
-            var unixTime = ((DateTimeOffset)vcc.ValidFrom.ToUniversalTime()).ToUnixTimeSeconds();
-            otherClaims["iat"] = unixTime;
-            otherClaims["nbf"] = unixTime;
-        }
-        if (!string.IsNullOrEmpty(vcc.Id))
-        {
-            otherClaims["jti"] = vcc.Id;
+            throw new SdJwtRequiresJoseException("NewJwtCredential");
         }
 
-        // Build payload with vc claim and other claims
-        var payload = new Dictionary<string, object>
+        var document = CredentialHelper.SerializeCredentialContents(vcc);
+        if (CarriesSdJwt((Dictionary<string, object?>)CredentialHelper.Model(document)!))
         {
-            ["vc"] = credentialData
-        };
-
-        // Add other claims to payload
-        foreach (var claim in otherClaims)
-        {
-            payload[claim.Key] = claim.Value;
+            throw new SdJwtRequiresJoseException("NewJwtCredential: contents carry SD-JWT digests");
         }
 
-        // Resolve the issuer's assertionMethod VM so alg reflects the key it holds
-        // and a kid that is absent or ungranted is caught here (Go jwt_credential.go).
-        var resolver = options.Resolver;
-        if (resolver == null)
+        var payload = new Dictionary<string, object?> { ["vc"] = CredentialHelper.Model(document) };
+        if (!string.IsNullOrEmpty(vcc.Issuer)) payload["iss"] = vcc.Issuer;
+        if (vcc.Subject.Count > 0 && !string.IsNullOrEmpty(vcc.Subject[0].Id)) payload["sub"] = vcc.Subject[0].Id;
+        if (vcc.ValidUntil != default) payload["exp"] = CredentialHelper.Instant(vcc.ValidUntil).ToUnixTimeSeconds();
+        if (vcc.ValidFrom != default)
         {
-            if (options.IsOffline)
-            {
-                throw new InvalidOperationException(
-                    "offline signing requires an injected resolver (use WithResolver)");
-            }
-            resolver = new VerificationMethodResolver(options.DidBaseUrl);
+            payload["iat"] = payload["nbf"] = CredentialHelper.Instant(vcc.ValidFrom).ToUnixTimeSeconds();
         }
-        var signingVm = ResolveSigningVm.Resolve(vcc.Issuer, "assertionMethod", options.VerificationMethodKey, resolver);
-        var kind = VerificationMethodKeyKindExtensions.FromEntry(signingVm.Vm);
-        var alg = kind switch
-        {
-            VerificationMethodKeyKind.P256 => JwtVerifier.AlgES256,
-            VerificationMethodKeyKind.Secp256k1 => JwtVerifier.AlgES256K,
-            _ => throw new NotSupportedException(
-                $"verification method '{signingVm.Url}' has an unsupported key type for JWT")
-        };
+        if (!string.IsNullOrEmpty(vcc.Id)) payload["jti"] = vcc.Id;
 
-        var header = new Dictionary<string, object>
-        {
-            ["typ"] = "JWT",
-            ["alg"] = alg,
-            ["kid"] = signingVm.Url
-        };
+        var key = SigningKey.Resolve(vcc.Issuer, "assertionMethod", options.VerificationMethodKey,
+            options.RequireResolver("signing"));
 
-        // Encode header and payload
-        var headerJson = JsonSerializer.Serialize(header, new JsonSerializerOptions
-        {
-            WriteIndented = false
-        });
-        var headerEncoded = Util.Base64UrlEncode(Encoding.UTF8.GetBytes(headerJson));
-
-        var payloadJson = JsonSerializer.Serialize(payload, new JsonSerializerOptions
-        {
-            WriteIndented = false
-        });
-        var payloadEncoded = Util.Base64UrlEncode(Encoding.UTF8.GetBytes(payloadJson));
-
-        // Create signing input (header.payload)
-        var signingInput = $"{headerEncoded}.{payloadEncoded}";
-
-        var credential = new JwtCredential(signingInput, credentialData, "", kind);
-        
-        // Execute options if needed
-        credential.ExecuteOptions(opts);
-
+        var credential = new JwtCredential(EncodeSigningInput(key, "JWT", payload),
+            JsonSerializer.SerializeToElement(payload), document, "", key);
+        credential.ExecuteOptions(options);
         return credential;
     }
 
     /// <summary>
-    /// Parses a JWT credential from a JWT string.
+    /// Parses a compact VC 1.1 JWT (header.payload.signature).
     /// </summary>
     public static JwtCredential ParseJwtCredential(string rawJwt, params CredentialOpt[] opts)
     {
-        var options = Credential.GetOptions(opts);
-
-        if (string.IsNullOrEmpty(rawJwt))
+        rawJwt = (rawJwt ?? "").Trim('"').Trim();
+        // base64url has no "~", so this is the SD-JWT combined form.
+        if (rawJwt.Contains('~'))
         {
-            throw new ArgumentException("JWT string is empty");
+            throw new SdJwtRequiresJoseException("ParseJwtCredential: token is in SD-JWT combined form");
         }
-
-        // Remove quotes if present
-        rawJwt = rawJwt.Trim('"');
-
-        // Split JWT into parts
+        if (!Credential.IsJwt(rawJwt))
+        {
+            throw new ArgumentException("invalid JWT format");
+        }
         var parts = rawJwt.Split('.');
-        if (parts.Length < 2)
+
+        Dictionary<string, object?> payload;
+        JsonElement claims;
+        try
         {
-            throw new ArgumentException("Invalid JWT format");
+            var bytes = U.Base64UrlDecode(parts[1]);
+            payload = CredentialHelper.TryParseObject(bytes)
+                ?? throw new ArgumentException("failed to unmarshal payload: not a JSON object");
+            claims = JsonSerializer.SerializeToElement(payload);
+        }
+        catch (FormatException e)
+        {
+            throw new ArgumentException($"failed to decode payload: {e.Message}");
         }
 
-        // Extract the payload and header
-        var headerEncoded = parts[0];
-        var payloadEncoded = parts[1];
-        var signature = parts.Length == 3 ? parts[2] : "";
-
-        // Decode the payload
-        var payloadBytes = Util.Base64UrlDecode(payloadEncoded);
-        var payloadMap = JsonSerializer.Deserialize<Dictionary<string, object>>(
-            Encoding.UTF8.GetString(payloadBytes),
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
-        );
-
-        if (payloadMap == null)
+        if (CarriesSdJwt(payload))
         {
-            throw new ArgumentException("Failed to unmarshal payload");
+            throw new SdJwtRequiresJoseException("ParseJwtCredential: payload carries SD-JWT digests");
         }
-
-        // Store the vc claim in payload as payloadData
-        if (!payloadMap.TryGetValue("vc", out var vcData) || vcData == null)
+        if (!payload.TryGetValue("vc", out var vc))
         {
             throw new ArgumentException("vc claim not found in JWT payload");
         }
-
-        var vcMap = JsonSerializer.Deserialize<Dictionary<string, object>>(
-            JsonSerializer.Serialize(vcData),
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
-        );
-
-        if (vcMap == null)
+        if (vc is not Dictionary<string, object?> document)
         {
             throw new ArgumentException("vc claim is not a valid JSON object");
         }
 
-        // Create signing input (header.payload)
-        var signingInput = $"{headerEncoded}.{payloadEncoded}";
-
-        var credential = new JwtCredential(signingInput, vcMap, signature);
-        
-        // Execute options if needed
-        credential.ExecuteOptions(opts);
-
+        var credential = new JwtCredential(parts[0] + "." + parts[1], claims, CredentialHelper.ToData(document),
+            parts[2], null);
+        credential.ExecuteOptions(Credential.GetOptions(opts));
         return credential;
     }
 
-    /// <summary>
-    /// Adds a proof (signature) to the JWT credential.
-    /// </summary>
-    /// <remarks>
-    /// Signs with the key kind of the verification method <see cref="NewJwtCredential"/>
-    /// resolved: 64-byte low-S r||s, ES256 (P-256) or ES256K (secp256k1).
-    /// </remarks>
-    public void AddProof(string privateKeyHex, params CredentialOpt[] opts)
-    {
-        var digest = Canonicalizer.ComputeDigest(Encoding.UTF8.GetBytes(_signingInput));
-        var signature = _kind switch
-        {
-            VerificationMethodKeyKind.P256 => P256Signer.Sign(digest, privateKeyHex),
-            VerificationMethodKeyKind.Secp256k1 => EcdsaSigner.Sign(digest, privateKeyHex)[..64],
-            _ => throw new InvalidOperationException(
-                "signing key kind is unknown; build the credential with NewJwtCredential")
-        };
-        _signature = Util.Base64UrlEncode(NormalizeLowS(signature, _kind));
-    }
+    /// <summary>A VC 1.1 JWT carries no disclosures, so this is always empty.</summary>
+    [Obsolete("Selective disclosure is not supported on VC 1.1 JWT; use JoseCredential.")]
+    public List<DecodedDisclosure> DecodedDisclosures() => [];
 
-    // Go signers emit low-S (go-ethereum crypto.Sign; signer.NormalizeLowS for
-    // P-256); BouncyCastle does not, so s > n/2 is replaced by n - s.
-    private static byte[] NormalizeLowS(byte[] rs, VerificationMethodKeyKind kind)
-    {
-        var n = SecNamedCurves.GetByName(kind == VerificationMethodKeyKind.P256 ? "secp256r1" : "secp256k1").N;
-        var s = new BigInteger(1, rs, 32, 32);
-        if (s.CompareTo(n.ShiftRight(1)) <= 0)
-        {
-            return rs;
-        }
-        var low = n.Subtract(s).ToByteArrayUnsigned();
-        var result = new byte[64];
-        Array.Copy(rs, result, 32);
-        Array.Copy(low, 0, result, 64 - low.Length, low.Length);
-        return result;
-    }
+    /// <summary>Always throws <see cref="SdJwtRequiresJoseException"/>.</summary>
+    [Obsolete("Selective disclosure is not supported on VC 1.1 JWT; use JoseCredential.")]
+    public ICredential Present(IEnumerable<string> selectedDisclosures) => throw new SdJwtRequiresJoseException();
 
-    /// <summary>
-    /// Gets the signing input (header.payload).
-    /// </summary>
-    public byte[] GetSigningInput()
-    {
-        return Encoding.UTF8.GetBytes(_signingInput);
-    }
+    public override string GetType() => "JWT";
 
-    public byte[] CreateProofSigning(byte[] docHash, Proof proof)
-    {
-        throw new NotSupportedException("createProofSigning applies to JSON-LD credentials only");
-    }
+    private protected override void ExecuteOptions(CredentialOptions options) =>
+        CredentialHelper.RunChecks(Document, options, () => VerifySignature(options),
+            () => JwtClaims.CheckTimeClaims(_claims, options.Leeway));
 
-    /// <summary>
-    /// Adds a custom proof to the JWT credential.
-    /// </summary>
-    public void AddCustomProof(Proof proof, params CredentialOpt[] opts)
-    {
-        if (proof == null)
-        {
-            throw new ArgumentNullException(nameof(proof));
-        }
-
-        if (proof.Signature == null || proof.Signature.Length == 0)
-        {
-            throw new ArgumentException("Proof signature cannot be empty");
-        }
-
-        // JWS carries 64-byte r||s; a trailing recovery id is trimmed (Go SigningKey.Accept).
-        var signature = proof.Signature.Length == 65 ? proof.Signature[..64] : proof.Signature;
-        if (signature.Length != 64)
-        {
-            throw new ArgumentException(
-                $"signature must be 64-byte r||s (65 with a trailing recovery id is trimmed), got {signature.Length} bytes");
-        }
-        _signature = Util.Base64UrlEncode(signature);
-    }
-
-    /// <summary>
-    /// Verifies the JWT credential.
-    /// </summary>
-    public void Verify(params CredentialOpt[] opts)
-    {
-        var optList = new List<CredentialOpt>(opts)
-        {
-            CredentialOpts.WithVerifyProof()
-        };
-
-        ExecuteOptions(optList.ToArray());
-    }
-
-    /// <summary>
-    /// Serializes the credential to a JWT string.
-    /// </summary>
-    public object Serialize()
-    {
-        if (!string.IsNullOrEmpty(_signature))
-        {
-            // Signed JWT
-            return $"{_signingInput}.{_signature}";
-        }
-        else
-        {
-            // Unsigned JWT
-            return _signingInput;
-        }
-    }
-
-    /// <summary>
-    /// Gets the credential contents as JSON bytes.
-    /// </summary>
-    public byte[] GetContents()
-    {
-        var json = JsonSerializer.Serialize(_payloadData, new JsonSerializerOptions
-        {
-            WriteIndented = false
-        });
-        return Encoding.UTF8.GetBytes(json);
-    }
-
-    /// <summary>
-    /// Gets the credential type.
-    /// </summary>
-    public new string GetType()
-    {
-        return "JWT";
-    }
-
-    /// <summary>
-    /// Executes credential options (internal).
-    /// </summary>
-    public void ExecuteOptions(params CredentialOpt[] opts)
-    {
-        var options = Credential.GetOptions(opts);
-
-        if (options.IsValidateSchema)
-        {
-            throw new NotImplementedException("Schema validation is not implemented yet.");
-        }
-
-        if (options.IsVerifyProof)
-        {
-            VerifyProof(options);
-        }
-    }
-
-    /// <summary>
-    /// Verifies the JWT proof, binding the signing key to the signer the payload
-    /// names (issuer for a VC). Resolution goes through an injected resolver when
-    /// supplied; otherwise through HTTP, unless offline mode forbids the network.
-    /// </summary>
-    private void VerifyProof(CredentialOptions options)
-    {
-        if (string.IsNullOrEmpty(_signature))
-        {
-            throw new InvalidOperationException("JWT signature is missing");
-        }
-
-        var parts = _signingInput.Split('.');
-        if (parts.Length != 2)
-        {
-            throw new InvalidOperationException("Invalid JWT signing input format");
-        }
-
-        var resolver = ResolveResolver(options);
-        var token = $"{_signingInput}.{_signature}";
-        JwtVerifier.Verify(token, resolver);
-    }
-
-    private static IDidDocumentResolver ResolveResolver(CredentialOptions options)
-    {
-        if (options.Resolver != null)
-        {
-            return options.Resolver;
-        }
-        if (options.IsOffline)
-        {
-            throw new InvalidOperationException(
-                "offline verification requires an injected resolver (use CredentialOpts.WithResolver)");
-        }
-        return new VerificationMethodResolver(options.DidBaseUrl);
-    }
+    // _sd_alg at the root or under vc, or SD-JWT digests at any depth.
+    private static bool CarriesSdJwt(Dictionary<string, object?> payload) =>
+        payload.ContainsKey("_sd_alg")
+        || (payload.GetValueOrDefault("vc") is Dictionary<string, object?> vc && vc.ContainsKey("_sd_alg"))
+        || JoseCredential.CarriesSdMachinery(payload);
 }
-

@@ -1,173 +1,192 @@
-using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
-using Pila.CredentialSdk.DidComm.Credential.Common.CredentialStatus;
-using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Parameters;
+using Pila.CredentialSdk.DidComm.Credential.Jose;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DigitalCredential;
 
-public static class DigitalCredentialCode
+/// <summary>What <see cref="DcCredential.PresentAsync"/> sends to a verifier.</summary>
+public sealed record PresentRequest
 {
-    public const string Malformed = "MALFORMED";
+    /// <summary>
+    /// Claims path pointers (OpenID4VP 1.0 §7.1.1) of the claims to disclose: a string selects an object key, a
+    /// non-negative int an array index, null every element of an array. Empty sends no disclosure.
+    /// </summary>
+    public IReadOnlyList<IReadOnlyList<object?>>? Reveal { get; init; }
+    /// <summary>Asks for a Key Binding JWT; null sends none.</summary>
+    public KeyBindingRequest? KeyBinding { get; init; }
 }
 
-public sealed class DigitalCredentialException : Exception
+/// <summary>Content of a Key Binding JWT. The signer must hold the private key of the credential's cnf.jwk.</summary>
+public sealed record KeyBindingRequest
 {
-    public string Code { get; }
-    public DigitalCredentialException(string code, string message) : base(message) => Code = code;
+    public IJwsSigner Signer { get; init; } = null!;
+    public string Audience { get; init; } = "";
+    public string Nonce { get; init; } = "";
+    public DateTimeOffset IssuedAt { get; init; }
+    /// <summary>Other claims; must not hold iat, aud, nonce or sd_hash.</summary>
+    public IDictionary<string, object?>? Claims { get; init; }
 }
 
-public sealed class DcCredential
+/// <summary>
+/// One SD-JWT VC (dc+sd-jwt) in compact form, an SD-JWT or an SD-JWT+KB. Immutable; made by <see cref="Parse"/>,
+/// <see cref="IssueAsync"/> or <see cref="PresentAsync"/>.
+/// </summary>
+public sealed partial class DcCredential
 {
-    public DcCredential(string compact) => Compact = compact;
+    private const string TypDcSdJwt = "dc+sd-jwt";
+
+    // draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3: never in a disclosure, sub-claims included. Ordinal order.
+    private static readonly string[] NeverDisclosable = ["aka_vcts", "cnf", "exp", "iss", "nbf", "status", "vct", "vct#integrity"];
+
+    private DcCredential(string compact) => Compact = compact;
+
     public string Compact { get; }
-    public string Serialize() => Compact;
-    public string Hash()
-    {
-        if (string.IsNullOrEmpty(Compact)) throw new InvalidOperationException("Hash of a nil or zero Credential");
-        var jwt = Compact.Split('~')[0];
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(jwt))).ToLowerInvariant();
-    }
 
+    /// <summary>The string the credential was made from, exactly.</summary>
+    public string Serialize() => Compact;
+
+    /// <summary>
+    /// Lowercase hex SHA-256 of the Issuer-signed JWT (the part before the first "~"): one value for every
+    /// presentation of a credential. Checks nothing.
+    /// </summary>
+    public string Hash() =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Compact.Split('~', 2)[0]))).ToLowerInvariant();
+
+    /// <summary>Checks only the SD-JWT structure: no header, payload or signature.</summary>
     public static DcCredential Parse(string compact)
     {
-        SplitSdJwt(compact);
+        try
+        {
+            SelectiveDisclosure.Split(compact);
+        }
+        catch (JoseException e)
+        {
+            throw new DigitalCredentialException(DigitalCredentialCode.Malformed, e.Message, e);
+        }
         return new DcCredential(compact);
     }
 
-    public static (string IssuerJwt, string[] Disclosures, string KbJwt) SplitSdJwt(string compact)
+    private static string CompactSdJwt(string issuerJwt, IEnumerable<string> disclosures) =>
+        issuerJwt + "~" + string.Concat(disclosures.Select(d => d + "~"));
+
+    /// <summary>
+    /// The Issuer-signed JWT with the disclosures <see cref="PresentRequest.Reveal"/> selects and, when asked, a Key
+    /// Binding JWT. The issuer signature is not checked here.
+    /// </summary>
+    public async Task<DcCredential> PresentAsync(PresentRequest request, CancellationToken cancellationToken = default)
     {
-        const int maxBytes = 1 << 20;
-        const int maxDisclosures = 1000;
-        if (compact.Length > maxBytes)
+        if (request == null) throw Errors.Invalid("dc: nil PresentRequest");
+        var (issuerJwt, encoded, kbJwt) = SelectiveDisclosure.Split(Compact);
+        if (kbJwt != "") throw Errors.Malformed("dc: Present takes an SD-JWT, not an SD-JWT+KB (RFC 9901 §7.2)");
+        var payload = JoseJson.DecodeObject(Jws.UnverifiedPayload(issuerJwt));
+        var recreated = SelectiveDisclosure.Recreate(payload, encoded);
+
+        var send = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (path, i) in (request.Reveal ?? []).Select((p, i) => (p, i)))
         {
-            throw new DigitalCredentialException(DigitalCredentialCode.Malformed, $"SD-JWT of {compact.Length} bytes, at most {maxBytes}");
-        }
-        var tildes = compact.Count(c => c == '~');
-        if (tildes == 0)
-        {
-            throw new DigitalCredentialException(DigitalCredentialCode.Malformed, "sdjwt: no ~ separator");
-        }
-        if (tildes - 1 > maxDisclosures)
-        {
-            throw new DigitalCredentialException(DigitalCredentialCode.Malformed, "too many disclosures");
-        }
-        var parts = compact.Split('~');
-        var issuerJwt = parts[0];
-        var kbJwt = parts[^1];
-        if (!IsCompactJws(issuerJwt))
-        {
-            throw new DigitalCredentialException(DigitalCredentialCode.Malformed, "Issuer-signed JWT is not three non-empty dot-separated parts");
-        }
-        if (kbJwt != "" && !IsCompactJws(kbJwt))
-        {
-            throw new DigitalCredentialException(DigitalCredentialCode.Malformed, "the part after the last ~ is not a JWT (missing trailing ~?)");
-        }
-        var disclosures = parts[1..^1];
-        var seen = new HashSet<string>();
-        for (var i = 0; i < disclosures.Length; i++)
-        {
-            if (string.IsNullOrEmpty(disclosures[i]))
+            foreach (var claim in SelectClaims(recreated.Claims, path, i))
             {
-                throw new DigitalCredentialException(DigitalCredentialCode.Malformed, $"empty disclosure at position {i + 1}");
-            }
-            if (!seen.Add(disclosures[i]))
-            {
-                throw new DigitalCredentialException(DigitalCredentialCode.Malformed, "disclosure given twice");
+                var disclosures = recreated.Disclosures(claim)
+                    ?? throw Errors.Invalid($"dc: Reveal[{i}] selects what is not a claim of the credential");
+                foreach (var d in disclosures) send.Add(d.Encoded);
             }
         }
-        return (issuerJwt, disclosures, kbJwt);
-    }
+        // Each once, in the order of the credential.
+        var sdJwt = CompactSdJwt(issuerJwt, encoded.Where(send.Contains));
+        var kb = request.KeyBinding;
+        if (kb == null) return new DcCredential(sdJwt);
 
-    private static bool IsCompactJws(string s)
-    {
-        var parts = s.Split('.');
-        return parts.Length == 3 && parts.All(p => p.Length > 0);
-    }
-}
-
-public sealed class StatusList
-{
-    private const int MaxListBytes = 16 << 20;
-    public int Bits { get; }
-    private readonly byte[] _b;
-
-    private StatusList(int bits, byte[] b)
-    {
-        Bits = bits;
-        _b = b;
-    }
-
-    public static StatusList New(int size, int bits)
-    {
-        if (!ValidBits(bits)) throw new InvalidOperationException($"statuslist: bits {bits}, want 1, 2, 4 or 8");
-        if (size < 0 || size > MaxListBytes * 8 / bits)
+        var holder = HolderKey(payload, recreated)
+            ?? throw Errors.Invalid("dc: KeyBinding given, but the credential has no cnf claim; present it with KeyBinding null");
+        var binding = await Jose.KeyBinding.CreateAsync(kb.Signer, holder, new KbClaims
         {
-            throw new InvalidOperationException($"statuslist: size {size} out of range for {bits}-bit entries");
+            Audience = kb.Audience,
+            Nonce = kb.Nonce,
+            IssuedAt = kb.IssuedAt,
+            SdHash = Jose.KeyBinding.SdHash(sdJwt),
+            Extra = kb.Claims,
+        }, cancellationToken).ConfigureAwait(false);
+        return new DcCredential(sdJwt + binding);
+    }
+
+    // The concrete path of every claim the pointer selects.
+    private static List<List<object?>> SelectClaims(Dictionary<string, object?> claims, IReadOnlyList<object?>? pointer, int at)
+    {
+        JoseException Bad(string why) => Errors.Invalid($"dc: Reveal[{at}] {why}");
+        if (pointer is not { Count: > 0 }) throw Bad("is empty; a claims path pointer has at least one component");
+        var selected = new List<(object? Value, List<object?> Path)> { (claims, []) };
+        for (var i = 0; i < pointer.Count; i++)
+        {
+            var next = new List<(object?, List<object?>)>();
+            switch (pointer[i])
+            {
+                case string key:
+                    foreach (var (value, path) in selected)
+                    {
+                        if (value is not Dictionary<string, object?> obj) throw Bad($"component {i} is a key, and the value is not an object");
+                        if (obj.TryGetValue(key, out var child)) next.Add((child, [.. path, key]));
+                    }
+                    break;
+                case null:
+                    foreach (var (value, path) in selected)
+                    {
+                        if (value is not List<object?> list) throw Bad($"component {i} is null, and the value is not an array");
+                        for (var j = 0; j < list.Count; j++) next.Add((list[j], [.. path, j]));
+                    }
+                    break;
+                case int index and >= 0:
+                    foreach (var (value, path) in selected)
+                    {
+                        if (value is not List<object?> list) throw Bad($"component {i} is an index, and the value is not an array");
+                        if (index < list.Count) next.Add((list[index], [.. path, index]));
+                    }
+                    break;
+                default:
+                    throw Bad($"component {i} is not a string, a non-negative int or null");
+            }
+            selected = next;
         }
-        return new StatusList(bits, new byte[(size * bits + 7) / 8]);
+        return selected.Count == 0 ? throw Bad("selects no claim of the credential") : selected.Select(s => s.Path).ToList();
     }
 
-    public static StatusList FromBytes(byte[] b, int bits)
+    /// <summary>
+    /// The holder key of cnf.jwk; null when there is no cnf. Malformed when anything of cnf was disclosed.
+    /// </summary>
+    private static ECPublicKeyParameters? HolderKey(Dictionary<string, object?> payload, Recreated recreated)
     {
-        if (!ValidBits(bits)) throw new InvalidOperationException($"statuslist: bits {bits}, want 1, 2, 4 or 8");
-        if (b.Length > MaxListBytes) throw new InvalidOperationException($"statuslist: {b.Length} bytes, want at most {MaxListBytes}");
-        return new StatusList(bits, (byte[])b.Clone());
+        if (recreated.Disclosed(["cnf"]))
+            throw Errors.Malformed("dc: the credential's cnf, or a claim inside it, is in a disclosure (draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3)");
+        return payload.TryGetValue("cnf", out var cnf) ? CnfKey(cnf) : null;
     }
 
-    public static StatusList Decode(string lst, int bits)
+    // RFC 7800 §3. Malformed errors also match BadJwk; KeyBindingUnsupported matches neither.
+    private static ECPublicKeyParameters CnfKey(object? cnf)
     {
-        if (!ValidBits(bits)) throw new InvalidOperationException($"statuslist: bits {bits}, want 1, 2, 4 or 8");
-        byte[] raw;
+        var obj = cnf as Dictionary<string, object?>;
+        if (obj != null)
+        {
+            if (new[] { "jwk", "jwe", "jku" }.Count(obj.ContainsKey) > 1)
+                throw Errors.Malformed("dc: cnf has more than one of jwk, jwe and jku (RFC 7800 §3.1)");
+            if (!obj.ContainsKey("jwk"))
+                throw new KeyBindingUnsupportedException("its cnf has no jwk member, and this SDK binds only to cnf.jwk holding an EC P-256 or secp256k1 key");
+        }
+        if (obj?["jwk"] is not Dictionary<string, object?> jwk) throw BadCnf("cnf or cnf.jwk is not a JSON object");
+        if (jwk.TryGetValue("kty", out var kty) && kty is "oct") throw BadCnf("cnf.jwk is a symmetric key in a JWT that is not encrypted");
         try
         {
-            raw = Base64UrlDecode(lst);
+            return Jwk.ToPublicKey(jwk);
         }
-        catch (FormatException ex)
+        catch (JoseException e) when (e.Code == JoseError.UnsupportedKey)
         {
-            throw new InvalidOperationException($"statuslist: lst: {ex.Message}");
+            throw new KeyBindingUnsupportedException("its cnf.jwk holds a key this SDK does not bind (" + e.Message + ")", e);
         }
-        if (raw.Length >= 2 && (raw[1] & 0x20) != 0) throw new InvalidOperationException("statuslist: lst uses a preset dictionary");
-        using var input = new MemoryStream(raw);
-        using var zlib = new ZLibStream(input, CompressionMode.Decompress);
-        return new StatusList(bits, StatusListClient.ReadBounded(zlib, MaxListBytes, "statuslist: lst"));
-    }
-
-    public int Entries() => _b.Length * 8 / Bits;
-    public byte[] Bytes() => (byte[])_b.Clone();
-
-    public int Get(int i)
-    {
-        var (at, shift) = Position(i);
-        return (_b[at] >> shift) & Mask();
-    }
-
-    public void Set(int i, int v)
-    {
-        var (at, shift) = Position(i);
-        if (v > Mask()) throw new InvalidOperationException($"statuslist: value {v} does not fit in {Bits} bits");
-        _b[at] = (byte)((_b[at] & ~(Mask() << shift)) | (v << shift));
-    }
-
-    public string Encode()
-    {
-        using var output = new MemoryStream();
-        using (var zlib = new ZLibStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
+        catch (JoseException e)
         {
-            zlib.Write(_b, 0, _b.Length);
+            throw Errors.Malformed("dc: cnf.jwk is not a usable key: " + e.Message, e);
         }
-        return Base64UrlEncode(output.ToArray());
+
+        static JoseException BadCnf(string why) => Errors.Malformed("dc: " + why, new JoseException(JoseError.BadJwk, why));
     }
-
-    private int Mask() => (1 << Bits) - 1;
-
-    private (int At, int Shift) Position(int i)
-    {
-        var n = Entries();
-        if (i < 0 || i >= n) throw new InvalidOperationException($"statuslist: index {i} outside [0, {n})");
-        var perByte = 8 / Bits;
-        return (i / perByte, (i % perByte) * Bits);
-    }
-
-    private static bool ValidBits(int bits) => bits is 1 or 2 or 4 or 8;
 }

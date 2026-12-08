@@ -1,139 +1,48 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
+using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Jwt;
-using Pila.CredentialSdk.DidComm.Credential.Common.Util;
-using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
+using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
+using Pila.CredentialSdk.DidComm.Credential.Vc;
+using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vp;
 
 /// <summary>
-/// JWT Verifiable Presentation (vp+jwt). Signed with the holder's authentication
-/// key; verification binds the header kid to the holder the payload names via
-/// <see cref="JwtVerifier"/>. Mirrors Go credential/vp jwt_presentation.go.
+/// The one signature a JWT or vp+jwt presentation holds, and the signing calls both share.
 /// </summary>
-public class JwtPresentation : IPresentation
+public abstract class TokenPresentation : IPresentation
 {
-    private string _signingInput;                   // header.payload (base64url)
-    private readonly PresentationData _payloadData; // the vp claim
-    private Dictionary<string, object> _jwtClaims;  // top-level claims (iss, aud, nonce, ...)
+    private protected Dictionary<string, object?> Claims; // the whole payload (nonce, aud, exp, ...)
+    private string _signingInput; // base64url(header) "." base64url(payload)
     private string _signature;
-    private readonly VerificationMethodKeyKind _kind; // zero (Unknown) for a parsed presentation
+    private readonly SigningKey _signingKey; // empty for a parsed token: only the signature shape is checked
 
-    private JwtPresentation(string signingInput, PresentationData payloadData,
-        Dictionary<string, object> jwtClaims, string signature, VerificationMethodKeyKind kind)
+    private protected TokenPresentation(string signingInput, Dictionary<string, object?> claims, string signature,
+        SigningKey? signingKey)
     {
         _signingInput = signingInput;
-        _payloadData = payloadData;
-        _jwtClaims = jwtClaims;
+        Claims = claims;
         _signature = signature;
-        _kind = kind;
+        _signingKey = signingKey ?? new SigningKey();
     }
 
-    public static JwtPresentation NewJwtPresentation(PresentationContents vpc, params PresentationOpt[] opts)
+    private protected static string EncodeSigningInput(SigningKey key, string typ, Dictionary<string, object?> payload)
     {
-        var payloadData = PresentationHelper.SerializePresentationContents(vpc);
-        var options = Presentation.GetOptions(opts);
-
-        var payload = new Dictionary<string, object> { ["vp"] = payloadData };
-        if (!string.IsNullOrEmpty(vpc.Holder))
-        {
-            payload["iss"] = vpc.Holder;
-            payload["sub"] = vpc.Holder;
-        }
-        if (vpc.ValidUntil != default)
-        {
-            payload["exp"] = ((DateTimeOffset)vpc.ValidUntil.ToUniversalTime()).ToUnixTimeSeconds();
-        }
-        if (vpc.ValidFrom != default)
-        {
-            var iat = ((DateTimeOffset)vpc.ValidFrom.ToUniversalTime()).ToUnixTimeSeconds();
-            payload["iat"] = iat;
-            payload["nbf"] = iat;
-        }
-        if (!string.IsNullOrEmpty(vpc.Id))
-        {
-            payload["jti"] = vpc.Id;
-        }
-        if (!string.IsNullOrEmpty(options.Challenge))
-        {
-            payload["nonce"] = options.Challenge;
-        }
-        if (!string.IsNullOrEmpty(options.Domain))
-        {
-            payload["aud"] = options.Domain;
-        }
-
-        // Resolve the holder's authentication VM so alg reflects the key it holds
-        // and the kid is caught here if it is absent or ungranted.
-        var resolver = options.Resolver;
-        if (resolver == null)
-        {
-            if (options.IsOffline)
-            {
-                throw new InvalidOperationException(
-                    "offline signing requires an injected resolver (use WithResolver)");
-            }
-            resolver = new VerificationMethodResolver(options.DidBaseUrl);
-        }
-        var signingVm = ResolveSigningVm.Resolve(vpc.Holder, "authentication", options.VerificationMethodKey, resolver);
-        var kind = VerificationMethodKeyKindExtensions.FromEntry(signingVm.Vm);
-        var alg = kind switch
-        {
-            VerificationMethodKeyKind.P256 => JwtVerifier.AlgES256,
-            VerificationMethodKeyKind.Secp256k1 => JwtVerifier.AlgES256K,
-            _ => throw new NotSupportedException(
-                $"verification method '{signingVm.Url}' has an unsupported key type for JWT")
-        };
-
-        var header = new Dictionary<string, object>
-        {
-            ["typ"] = "JWT",
-            ["alg"] = alg,
-            ["kid"] = signingVm.Url
-        };
-
-        var signingInput = Encode(header) + "." + Encode(payload);
-        var e = new JwtPresentation(signingInput, payloadData, payload, "", kind);
-        e.ExecuteOptions(opts);
-        return e;
+        var header = new Dictionary<string, object?> { ["alg"] = key.Alg, ["kid"] = key.Id, ["typ"] = typ };
+        return U.Base64UrlEncode(CredentialHelper.GoJson(header)) + "." + U.Base64UrlEncode(CredentialHelper.GoJson(payload));
     }
 
-    public static JwtPresentation ParseJwtPresentation(string rawJwt, params PresentationOpt[] opts)
-    {
-        if (!Presentation.IsJwtPresentation(rawJwt))
-        {
-            throw new ArgumentException("invalid JWT format");
-        }
-        rawJwt = rawJwt.Trim('"');
-        var parts = rawJwt.Split('.');
+    /// <summary>The presentation document the token secures.</summary>
+    private protected abstract PresentationData Document { get; }
 
-        var headerEncoded = parts[0];
-        var payloadEncoded = parts[1];
-        var signature = parts.Length == 3 ? parts[2] : "";
-
-        var payloadMap = JsonSerializer.Deserialize<Dictionary<string, object>>(
-            Encoding.UTF8.GetString(Util.Base64UrlDecode(payloadEncoded)))
-            ?? throw new ArgumentException("failed to unmarshal payload");
-
-        if (!payloadMap.TryGetValue("vp", out var vpData) || vpData == null)
-        {
-            throw new ArgumentException("vp claim not found in JWT payload");
-        }
-
-        var vpMap = JsonSerializer.Deserialize<PresentationData>(
-            vpData is JsonElement je ? je.GetRawText() : JsonSerializer.Serialize(vpData))
-            ?? throw new ArgumentException("vp claim is not a valid JSON object");
-
-        var signingInput = headerEncoded + "." + payloadEncoded;
-        var e = new JwtPresentation(signingInput, vpMap, payloadMap, signature, VerificationMethodKeyKind.Unknown);
-        e.ExecuteOptions(opts);
-        return e;
-    }
+    /// <summary>Signs with a raw secp256k1 private-key hex. For a P-256 key use <see cref="AddProofByProvider"/>.</summary>
+    public void AddProof(string privateKeyHex, params PresentationOpt[] opts) =>
+        AddProofByProvider(new DefaultProvider(privateKeyHex), opts);
 
     /// <summary>
-    /// Signs the presentation with the holder's key resolved at construction and
-    /// returns the serialized token. The suite follows that key's kind.
+    /// Signs with an in-memory private key on the curve the header's key uses, and returns the token.
     /// </summary>
     public object AddProofByKey(string privateKeyHex, params PresentationOpt[] opts)
     {
@@ -141,139 +50,230 @@ public class JwtPresentation : IPresentation
         {
             throw new ArgumentException("private key is required", nameof(privateKeyHex));
         }
-        if (!string.IsNullOrEmpty(_signature))
+        AddProofByProvider(_signingKey.Alg switch
         {
-            throw new InvalidOperationException(
-                "presentation is already signed; a JWT holds one signature");
+            JwtVerifier.AlgES256 => P256Provider.FromHex(privateKeyHex),
+            JwtVerifier.AlgES256K => new DefaultProvider(privateKeyHex),
+            _ => throw new InvalidOperationException("signing key kind is unknown; build the presentation first"),
+        }, opts);
+        return Serialize();
+    }
+
+    /// <summary>
+    /// Signs with <paramref name="signer"/>. WithChallenge / WithDomain replace nonce / aud before signing. Nothing
+    /// changes unless the call succeeds.
+    /// </summary>
+    public void AddProofByProvider(ISignerProvider signer, params PresentationOpt[] opts)
+    {
+        ArgumentNullException.ThrowIfNull(signer);
+        var options = Presentation.GetOptions(opts);
+        RequireSignable(options, signedOutside: false);
+
+        var claims = Claims;
+        var signingInput = _signingInput;
+        if (options.Challenge.Length > 0 || options.Domain.Length > 0)
+        {
+            claims = new Dictionary<string, object?>(Claims);
+            if (options.Challenge.Length > 0) claims["nonce"] = options.Challenge;
+            if (options.Domain.Length > 0) claims["aud"] = options.Domain;
+            signingInput = signingInput[..(signingInput.IndexOf('.') + 1)] + U.Base64UrlEncode(CredentialHelper.GoJson(claims));
         }
 
-        var digest = Canonicalizer.ComputeDigest(Encoding.UTF8.GetBytes(_signingInput));
-        byte[] sig = _kind switch
-        {
-            VerificationMethodKeyKind.P256 => P256Signer.Sign(digest, privateKeyHex),
-            VerificationMethodKeyKind.Secp256k1 => EcdsaSigner.Sign(digest, privateKeyHex)[..64],
-            _ => throw new InvalidOperationException(
-                "signing key kind is unknown; build the presentation with NewJwtPresentation")
-        };
-        _signature = Util.Base64UrlEncode(sig);
+        // Content checks before the signer, in every form (Go's vp+jwt signs first and rolls back).
+        options.IsVerifyProof = false;
+        ExecuteOptions(options);
 
-        ExecuteOptions(Presentation.SigningOptions(opts));
-        return Serialize();
+        var raw = signer.Sign(SHA256.HashData(Encoding.UTF8.GetBytes(signingInput)));
+        var signature = _signingKey.Accept(signingInput, raw);
+        (Claims, _signingInput, _signature) = (claims, signingInput, signature);
+    }
+
+    /// <summary>The ASCII bytes a signature must cover; pair with <see cref="AddCustomProof"/> to sign outside the SDK.</summary>
+    public byte[] GetSigningInput() => Encoding.UTF8.GetBytes(_signingInput);
+
+    /// <summary>Attaches <see cref="Proof.Signature"/>, a raw r||s made over <see cref="GetSigningInput"/>.</summary>
+    public void AddCustomProof(Proof proof, params PresentationOpt[] opts)
+    {
+        ArgumentNullException.ThrowIfNull(proof);
+        if (proof.Signature == null || proof.Signature.Length == 0)
+        {
+            throw new ArgumentException("proof signature cannot be empty");
+        }
+        var options = Presentation.GetOptions(opts);
+        RequireSignable(options, signedOutside: true);
+        options.IsVerifyProof = false;
+        ExecuteOptions(options);
+        _signature = _signingKey.Accept(_signingInput, proof.Signature);
+    }
+
+    private void RequireSignable(PresentationOptions options, bool signedOutside)
+    {
+        if (options.VerificationMethodKey.Length > 0)
+        {
+            throw new InvalidOperationException(
+                "WithVerificationMethodKey cannot be applied when signing a JWT: the header's kid was fixed when the token was built; pass the option to the constructor");
+        }
+        if (signedOutside && (options.Challenge.Length > 0 || options.Domain.Length > 0))
+        {
+            throw new InvalidOperationException(
+                "WithChallenge / WithDomain cannot be applied by AddCustomProof: the signature already covers the signing input; pass them to the constructor");
+        }
+        if (_signature.Length > 0 && !options.IsReplaceProof)
+        {
+            throw new InvalidOperationException(
+                "presentation is already signed; signing again would replace that signature; pass WithReplaceProof to do so deliberately");
+        }
     }
 
     public void Verify(params PresentationOpt[] opts)
     {
-        var list = new List<PresentationOpt>(opts) { PresentationOpts.WithVerifyProof() };
-        ExecuteOptions(list.ToArray());
-    }
-
-    public object Serialize() =>
-        string.IsNullOrEmpty(_signature) ? _signingInput : _signingInput + "." + _signature;
-
-    public byte[] GetContents() => _payloadData.ToJSON();
-
-    public new string GetType() => "JWT";
-
-    public object? ExtractField(string path) => PresentationHelper.ExtractFieldFromMap(_payloadData, path);
-
-    internal void ExecuteOptions(params PresentationOpt[] opts)
-    {
         var options = Presentation.GetOptions(opts);
-
-        if (options.IsValidateVC)
-        {
-            PresentationHelper.VerifyCredentials(_payloadData, options);
-        }
-
-        if (options.IsVerifyProof)
-        {
-            if (string.IsNullOrEmpty(_signature))
-            {
-                throw new InvalidOperationException("presentation is not signed");
-            }
-            var resolver = ResolveResolver(options);
-            JwtVerifier.Verify(_signingInput + "." + _signature, resolver);
-            CheckChallengeAndDomain(options);
-        }
+        options.IsVerifyProof = true;
+        ExecuteOptions(options);
     }
 
-    private static IDidDocumentResolver ResolveResolver(PresentationOptions options)
+    /// <summary>The token. Unsigned, it is header.payload, which the parsers refuse.</summary>
+    public object Serialize() => _signature.Length == 0 ? _signingInput : _signingInput + "." + _signature;
+
+    private protected string? SignedToken => _signature.Length == 0 ? null : _signingInput + "." + _signature;
+
+    public byte[] GetContents() => CredentialHelper.GoJson(CredentialHelper.Model(Document));
+
+    public new abstract string GetType();
+
+    public object? ExtractField(string path) => CredentialHelper.ExtractField(Document, path);
+
+    private protected abstract void ExecuteOptions(PresentationOptions options);
+
+    private protected void VerifySignature(PresentationOptions options)
     {
-        if (options.Resolver != null)
-        {
-            return options.Resolver;
-        }
-        if (options.IsOffline)
-        {
-            throw new InvalidOperationException(
-                "offline verification requires an injected resolver (use WithResolver)");
-        }
-        return new VerificationMethodResolver(options.DidBaseUrl);
+        var token = SignedToken ?? throw new InvalidOperationException("presentation is not signed");
+        JwtVerifier.Verify(token, options.RequireResolver());
     }
 
-    /// <summary>
-    /// Enforces WithExpectedChallenge / WithExpectedDomain against the nonce and
-    /// aud claims, after signature verification (so the values are the signed ones).
-    /// </summary>
-    private void CheckChallengeAndDomain(PresentationOptions options)
+    private protected void CheckTimeClaims(PresentationOptions options) =>
+        JwtClaims.CheckTimeClaims(JsonSerializer.SerializeToElement(Claims), options.Leeway);
+
+    // Against the signed nonce and aud, so this runs after the signature check.
+    private protected void CheckChallengeAndAudience(PresentationOptions options)
     {
-        if (!string.IsNullOrEmpty(options.ExpectedChallenge))
+        if (options.ExpectedChallenge.Length > 0)
         {
-            var nonce = GetStringClaim("nonce");
+            var nonce = Claims.GetValueOrDefault("nonce") as string ?? "";
             if (nonce != options.ExpectedChallenge)
             {
                 throw new InvalidOperationException(
                     $"nonce \"{nonce}\" does not match expected challenge \"{options.ExpectedChallenge}\"");
             }
         }
-
-        _jwtClaims.TryGetValue("aud", out var aud);
-        if (!string.IsNullOrEmpty(options.ExpectedDomain))
+        if (options.ExpectedDomain.Length > 0)
         {
-            if (!AudContains(aud, options.ExpectedDomain))
+            var named = Claims.GetValueOrDefault("aud") switch
             {
-                throw new InvalidOperationException(
-                    $"aud does not match expected domain \"{options.ExpectedDomain}\"");
+                string one => one == options.ExpectedDomain,
+                IEnumerable<object?> many => many.Any(a => a as string == options.ExpectedDomain),
+                _ => false,
+            };
+            if (!named)
+            {
+                throw new InvalidOperationException($"aud does not match expected domain \"{options.ExpectedDomain}\"");
             }
-            return;
         }
-        if (options.RequireAudience)
+        else if (options.RequireAudience)
         {
             throw new InvalidOperationException(Presentation.ErrAudienceUnbound);
         }
     }
 
-    private string GetStringClaim(string key)
+    private protected static Dictionary<string, object?> DecodePart(string segment, string what)
     {
-        if (!_jwtClaims.TryGetValue(key, out var v) || v == null)
+        try
         {
-            return "";
+            return CredentialHelper.TryParseObject(U.Base64UrlDecode(segment))
+                ?? throw new ArgumentException($"failed to unmarshal {what}: not a JSON object");
         }
-        return v switch
+        catch (FormatException e)
         {
-            string s => s,
-            JsonElement je when je.ValueKind == JsonValueKind.String => je.GetString() ?? "",
-            _ => ""
-        };
-    }
-
-    private static bool AudContains(object? aud, string domain)
-    {
-        switch (aud)
-        {
-            case string s:
-                return s == domain;
-            case JsonElement je when je.ValueKind == JsonValueKind.String:
-                return je.GetString() == domain;
-            case JsonElement je when je.ValueKind == JsonValueKind.Array:
-                return je.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String && x.GetString() == domain);
-            case IEnumerable<object> list:
-                return list.Any(x => x?.ToString() == domain);
-            default:
-                return false;
+            throw new ArgumentException($"failed to decode {what}: {e.Message}");
         }
     }
+}
 
-    private static string Encode(object o) =>
-        Util.Base64UrlEncode(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(o)));
+/// <summary>
+/// VC 1.1 JWT presentation: the document sits in the "vp" claim. Mirrors Go
+/// credential/vp jwt_presentation.go.
+/// </summary>
+public class JwtPresentation : TokenPresentation
+{
+    private readonly PresentationData _document;
+
+    private JwtPresentation(string signingInput, Dictionary<string, object?> claims, PresentationData document,
+        string signature, SigningKey? signingKey) : base(signingInput, claims, signature, signingKey) =>
+        _document = document;
+
+    private protected override PresentationData Document => _document;
+
+    /// <summary>Creates an unsigned presentation. The holder's DID is resolved here, so alg and kid name the real key.</summary>
+    public static JwtPresentation NewJwtPresentation(PresentationContents vpc, params PresentationOpt[] opts)
+    {
+        var document = PresentationHelper.SerializePresentationContents(vpc);
+        var options = Presentation.GetOptions(opts);
+
+        var payload = new Dictionary<string, object?> { ["vp"] = CredentialHelper.Model(document) };
+        if (!string.IsNullOrEmpty(vpc.Holder)) payload["iss"] = payload["sub"] = vpc.Holder;
+        if (vpc.ValidUntil != default) payload["exp"] = CredentialHelper.Instant(vpc.ValidUntil).ToUnixTimeSeconds();
+        if (vpc.ValidFrom != default)
+        {
+            payload["iat"] = payload["nbf"] = CredentialHelper.Instant(vpc.ValidFrom).ToUnixTimeSeconds();
+        }
+        if (!string.IsNullOrEmpty(vpc.Id)) payload["jti"] = vpc.Id;
+        if (options.Challenge.Length > 0) payload["nonce"] = options.Challenge;
+        if (options.Domain.Length > 0) payload["aud"] = options.Domain;
+
+        var key = SigningKey.Resolve(vpc.Holder, "authentication", options.VerificationMethodKey,
+            options.RequireResolver("signing"));
+
+        var presentation = new JwtPresentation(EncodeSigningInput(key, "JWT", payload), payload, document, "", key);
+        presentation.ExecuteOptions(options);
+        return presentation;
+    }
+
+    public static JwtPresentation ParseJwtPresentation(string rawJwt, params PresentationOpt[] opts)
+    {
+        if (rawJwt == null || !Presentation.IsJwtPresentation(rawJwt))
+        {
+            throw new ArgumentException("invalid JWT format");
+        }
+        var parts = rawJwt.Trim('"').Split('.');
+        var payload = DecodePart(parts[1], "payload");
+
+        if (!payload.TryGetValue("vp", out var vp))
+        {
+            throw new ArgumentException("vp claim not found in JWT payload");
+        }
+        if (vp is not Dictionary<string, object?> document)
+        {
+            throw new ArgumentException("vp claim is not a valid JSON object");
+        }
+
+        var presentation = new JwtPresentation(parts[0] + "." + parts[1], payload,
+            PresentationHelper.ToData(document), parts[2], null);
+        presentation.ExecuteOptions(Presentation.GetOptions(opts));
+        return presentation;
+    }
+
+    public override string GetType() => "JWT";
+
+    private protected override void ExecuteOptions(PresentationOptions options)
+    {
+        if (options.IsValidateVC) PresentationHelper.VerifyCredentials(Document, options);
+        if (options.IsCheckExpiration)
+        {
+            Vcdm.CheckValidityPeriod(Document, "presentation", options.Leeway);
+            CheckTimeClaims(options);
+        }
+        if (!options.IsVerifyProof) return;
+        VerifySignature(options);
+        CheckChallengeAndAudience(options);
+    }
 }

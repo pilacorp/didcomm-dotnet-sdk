@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm;
 
@@ -23,31 +24,52 @@ public static class Decryptor
 {
     private const int TagSize = 16;
 
+    private static readonly System.Text.Json.JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true };
+
+    /// <summary>
+    /// Opens a JWE made by <see cref="Encryptor.Encrypt"/> (or Go). The protected header is not
+    /// authenticated and is ignored. Malformed input throws <see cref="ArgumentException"/>,
+    /// <see cref="FormatException"/> or <see cref="CryptographicException"/>.
+    /// </summary>
     public static string DecryptJwe(string jweStr, byte[] sharedKey)
     {
-        var jwe = JsonConvert.DeserializeObject<JWE>(jweStr)
-            ?? throw new ArgumentException("Invalid JWE format");
+        JWE? jwe;
+        // System.Text.Json, as encoding/json: strict syntax and no number-to-string conversion.
+        try { jwe = System.Text.Json.JsonSerializer.Deserialize<JWE>(jweStr, Options); }
+        catch (System.Text.Json.JsonException e) { throw new ArgumentException($"unmarshal error: {e.Message}", e); }
+        if (jwe == null) throw new ArgumentException("unmarshal error: not a JSON object");
 
-        var iv = Base64UrlDecode(jwe.IV);
-        // Go opens ciphertext‖tag, so any split of the sealed bytes between the two fields decrypts.
-        var sealedBytes = Base64UrlDecode(jwe.Ciphertext).Concat(Base64UrlDecode(jwe.Tag)).ToArray();
-        if (sealedBytes.Length < TagSize) throw new CryptographicException("decryption failed: message too short");
+        // Go decodes JWE parts with base64.RawURLEncoding (strict: no '=', '+' or '/').
+        var iv = Util.Base64UrlDecode(jwe.IV ?? "");
+        var ciphertext = Util.Base64UrlDecode(jwe.Ciphertext ?? "");
+        var tag = Util.Base64UrlDecode(jwe.Tag ?? "");
 
-        using var gcm = new AesGcm(sharedKey, TagSize);
-        var ciphertext = sealedBytes.AsSpan(0, sealedBytes.Length - TagSize);
-        var plaintext = new byte[ciphertext.Length];
-        gcm.Decrypt(iv, ciphertext, sealedBytes.AsSpan(sealedBytes.Length - TagSize), plaintext);
-        return Encoding.UTF8.GetString(plaintext);
+        AesGcm gcm;
+        try { gcm = new AesGcm(sharedKey, TagSize); }
+        catch (ArgumentException e) { throw new CryptographicException($"aes new cipher error: {e.Message}", e); }
+        using (gcm)
+        {
+            if (iv.Length != 12) throw new CryptographicException("decryption failed: iv must be 12 bytes");
+            try
+            {
+                // Go opens ciphertext‖tag, so any split of the sealed bytes between the two fields decrypts.
+                return Open(gcm, iv, ciphertext.Concat(tag).ToArray());
+            }
+            catch (AuthenticationTagMismatchException) when (CryptographicOperations.FixedTimeEquals(tag, sharedKey.AsSpan(0, TagSize)))
+            {
+                // Legacy messages carry key[:16] as "tag" and the real tag at the end of "ciphertext". Go means
+                // to read them but retries the identical bytes; GCM still authenticates the message here.
+                return Open(gcm, iv, ciphertext);
+            }
+        }
     }
 
-    private static byte[] Base64UrlDecode(string input)
+    private static string Open(AesGcm gcm, byte[] iv, byte[] sealedBytes)
     {
-        var base64 = input.Replace('-', '+').Replace('_', '/');
-        switch (base64.Length % 4)
-        {
-            case 2: base64 += "=="; break;
-            case 3: base64 += "="; break;
-        }
-        return Convert.FromBase64String(base64);
+        if (sealedBytes.Length < TagSize) throw new CryptographicException("decryption failed: message too short");
+        var body = sealedBytes.AsSpan(0, sealedBytes.Length - TagSize);
+        var plaintext = new byte[body.Length];
+        gcm.Decrypt(iv, body, sealedBytes.AsSpan(body.Length), plaintext);
+        return Encoding.UTF8.GetString(plaintext);
     }
 }

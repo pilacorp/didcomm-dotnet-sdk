@@ -1,235 +1,310 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Newtonsoft.Json.Linq;
+using Pila.CredentialSdk.DidComm.Credential.Common.CredentialStatus;
 using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
+using Pila.CredentialSdk.DidComm.Credential.Common.Schema;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
+using Pila.CredentialSdk.DidComm.Credential.Jose;
+using SdJwtLib = Pila.CredentialSdk.DidComm.Credential.Common.SdJwt.SdJwt;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vc;
 
+/// <summary>Data model rules the credential and presentation packages share (Go internal/vcdm).</summary>
+internal static class Vcdm
+{
+    public const string ContextV2 = "https://www.w3.org/ns/credentials/v2";
+
+    /// <summary>True when a type property (a string or an array of strings) names <paramref name="want"/>.</summary>
+    public static bool HasType(object? value, string want) => value switch
+    {
+        string s => s == want,
+        IEnumerable<object?> list => list.Any(e => e as string == want),
+        _ => false,
+    };
+
+    /// <summary>The first @context entry; a bare string is its own first entry, anything else gives "".</summary>
+    public static string FirstContext(object? value) => value switch
+    {
+        string s => s,
+        IEnumerable<object?> list => list.FirstOrDefault() as string ?? "",
+        _ => "",
+    };
+
+    /// <summary>validFrom/validUntil at the current time, widened by leeway. A present non-string is refused.</summary>
+    public static void CheckValidityPeriod(IReadOnlyDictionary<string, object> document, string what, TimeSpan leeway)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (Time(document, "validFrom") is { } from && from - now > leeway)
+        {
+            throw new InvalidOperationException($"{what} is not valid yet");
+        }
+        if (Time(document, "validUntil") is { } until && now - until > leeway)
+        {
+            throw new InvalidOperationException($"{what} is expired");
+        }
+    }
+
+    private static DateTimeOffset? Time(IReadOnlyDictionary<string, object> document, string name)
+    {
+        if (!document.TryGetValue(name, out var value)) return null;
+        var text = value switch
+        {
+            string s => s,
+            JsonElement { ValueKind: JsonValueKind.String } e => e.GetString()!,
+            _ => throw new InvalidOperationException($"failed to parse {name}: field \"{name}\" must be a string"),
+        };
+        if (text.Length == 0) return null;
+        return Rfc3339.TryParse(text, out var t)
+            ? t
+            : throw new InvalidOperationException($"failed to parse {name}: \"{text}\" is not an RFC 3339 time");
+    }
+}
+
 /// <summary>
-/// Helper functions for credential serialization and parsing.
+/// Helper functions for credential serialization and checks.
 /// </summary>
 internal static class CredentialHelper
 {
+    // ---- JSON model ----------------------------------------------------------
+
+    /// <summary>
+    /// Any value as Dictionary / List / string / long / double / bool / null. Integers stay exact, as the ones a
+    /// Go caller puts in the contents do (parsed documents hold float64 there and here).
+    /// </summary>
+    public static object? Model(object? value) => FromElement(JsonSerializer.SerializeToElement(value));
+
+    private static object? FromElement(JsonElement e) => e.ValueKind switch
+    {
+        JsonValueKind.Object => e.EnumerateObject().GroupBy(p => p.Name)
+            .ToDictionary(g => g.Key, g => FromElement(g.Last().Value)),
+        JsonValueKind.Array => e.EnumerateArray().Select(FromElement).ToList(),
+        JsonValueKind.String => e.GetString(),
+        JsonValueKind.Number => e.TryGetInt64(out var l) ? (object)l : e.GetDouble(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => null,
+    };
+
+    public static CredentialData ToData(IEnumerable<KeyValuePair<string, object?>> map)
+    {
+        var data = new CredentialData();
+        foreach (var (key, value) in map) data[key] = value!;
+        return data;
+    }
+
+    /// <summary>The members of a JSON object, or null when the bytes are not one.</summary>
+    public static Dictionary<string, object?>? TryParseObject(byte[] json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? SdJwtLib.NormalizeObject(doc.RootElement) : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Go encoding/json bytes: compact, keys sorted, &lt; &gt; &amp; escaped. The value is a <see cref="Model"/>.</summary>
+    public static byte[] GoJson(object? value) => Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(JoseJson.Encode(value))
+        .Replace("<", "\\u003c").Replace(">", "\\u003e").Replace("&", "\\u0026"));
+
+    /// <summary>A dot path walked through objects only; any miss or array on the way gives null.</summary>
+    public static object? ExtractField(IReadOnlyDictionary<string, object> document, string path)
+    {
+        var parts = path.Split('.');
+        if (!document.TryGetValue(parts[0], out var current)) return null;
+        current = (Model(current))!;
+        foreach (var part in parts.Skip(1))
+        {
+            if (current is not Dictionary<string, object?> map || !map.TryGetValue(part, out current!)) return null;
+        }
+        return current;
+    }
+
+    public static string Sha256Hex(byte[] data) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
+
+    // ---- contents ------------------------------------------------------------
+
+    private static readonly string[] RequiredProperties = ["@context", "type", "issuer", "credentialSubject"];
+
     /// <summary>
     /// Serializes CredentialContents into a CredentialData.
     /// </summary>
-    public static CredentialData SerializeCredentialContents(CredentialContents vcc)
+    public static CredentialData SerializeCredentialContents(CredentialContents vcc, List<object>? context = null)
     {
-        if (vcc == null)
-        {
-            throw new ArgumentNullException(nameof(vcc));
-        }
+        ArgumentNullException.ThrowIfNull(vcc);
+        context ??= vcc.Context;
 
         // Validate that at least one essential field is present
-        if (vcc.Context.Count == 0 && string.IsNullOrEmpty(vcc.Id) && string.IsNullOrEmpty(vcc.Issuer))
+        if (context.Count == 0 && string.IsNullOrEmpty(vcc.Id) && string.IsNullOrEmpty(vcc.Issuer))
         {
-            throw new ArgumentException("Credential contents must have at least one of: context, ID, or issuer");
+            throw new ArgumentException("credential contents must have at least one of: context, ID, or issuer");
         }
 
-        var vcJson = new CredentialData();
-        
-        if (vcc.Context.Count > 0)
-        {
-            var validatedContext = Util.SerializeContexts(vcc.Context);
-            vcJson["@context"] = validatedContext;
-        }
-
-        if (!string.IsNullOrEmpty(vcc.Id))
-        {
-            vcJson["id"] = vcc.Id;
-        }
-
-        if (vcc.Types.Count > 0)
-        {
-            vcJson["type"] = Util.SerializeTypes(vcc.Types);
-        }
-
-        if (vcc.Subject.Count > 0)
-        {
-            vcJson["credentialSubject"] = SerializeSubjects(vcc.Subject);
-        }
-
-        if (!string.IsNullOrEmpty(vcc.Issuer))
-        {
-            vcJson["issuer"] = vcc.Issuer;
-        }
-
+        var vcJson = new Dictionary<string, object?>();
+        if (context.Count > 0) vcJson["@context"] = SerializeContexts(context);
+        if (!string.IsNullOrEmpty(vcc.Id)) vcJson["id"] = vcc.Id;
+        if (vcc.Types.Count > 0) vcJson["type"] = Util.SerializeTypes(vcc.Types);
+        if (vcc.Subject.Count > 0) vcJson["credentialSubject"] = OneOrMany(vcc.Subject, SerializeSubject);
+        if (!string.IsNullOrEmpty(vcc.Issuer)) vcJson["issuer"] = vcc.Issuer;
         if (vcc.Schemas.Count > 0)
         {
-            // TODO: Validate credential schema against provided Schema URIs/types before serialization
-            vcJson["credentialSchema"] = SerializeSchemas(vcc.Schemas);
+            vcJson["credentialSchema"] = OneOrMany(vcc.Schemas,
+                s => new Dictionary<string, object?> { ["id"] = s.Id, ["type"] = s.Type });
         }
-
         if (vcc.CredentialStatus.Count > 0)
         {
-            vcJson["credentialStatus"] = SerializeStatuses(vcc.CredentialStatus);
+            RequireTypes(vcc.CredentialStatus.Select(s => s.Type), "credentialStatus");
+            vcJson["credentialStatus"] = OneOrMany(vcc.CredentialStatus, SerializeStatus);
         }
-
-        if (vcc.ValidFrom != default(DateTime))
+        if (vcc.TermsOfUse.Count > 0)
         {
-            vcJson["validFrom"] = vcc.ValidFrom.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+            RequireTypes(vcc.TermsOfUse.Select(t => t.Type), "termsOfUse");
+            vcJson["termsOfUse"] = vcc.TermsOfUse.Select(t =>
+            {
+                var term = new Dictionary<string, object?> { ["type"] = t.Type };
+                if (!string.IsNullOrEmpty(t.Id)) term["id"] = t.Id;
+                return term;
+            }).ToList();
         }
+        if (vcc.ValidFrom != default) vcJson["validFrom"] = FormatTime(vcc.ValidFrom);
+        if (vcc.ValidUntil != default) vcJson["validUntil"] = FormatTime(vcc.ValidUntil);
 
-        if (vcc.ValidUntil != default(DateTime))
-        {
-            vcJson["validUntil"] = vcc.ValidUntil.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
-        }
-
-        return vcJson;
+        var data = ToData((Dictionary<string, object?>)Model(vcJson)!);
+        RequireCredentialProperties(data);
+        return data;
     }
 
-    /// <summary>
-    /// Serializes subjects to JSON-LD compatible format.
-    /// </summary>
-    private static object SerializeSubjects(List<Subject> subjects)
+    /// <summary>The instant a contents time names: Local keeps its offset, any other kind is read as UTC.</summary>
+    public static DateTimeOffset Instant(DateTime t) =>
+        t.Kind == DateTimeKind.Local ? new DateTimeOffset(t) : new DateTimeOffset(t.Ticks, TimeSpan.Zero);
+
+    /// <summary>RFC 3339 without a fraction (Go time.RFC3339).</summary>
+    public static string FormatTime(DateTime t)
     {
-        if (subjects.Count == 0)
-        {
-            return null!;
-        }
-
-        if (subjects.Count == 1)
-        {
-            return SerializeSubject(subjects[0]);
-        }
-
-        return Util.MapSlice(subjects, SerializeSubject);
+        var instant = Instant(t);
+        return Rfc3339.Format(instant.AddTicks(-(instant.Ticks % TimeSpan.TicksPerSecond)));
     }
 
-    /// <summary>
-    /// Serializes a single subject to JSON object.
-    /// </summary>
-    private static CredentialData SerializeSubject(Subject subject)
+    public static List<object> SerializeContexts(List<object> contexts)
     {
-        var jsonObj = Util.ShallowCopyObj(subject.CustomFields);
-        if (!string.IsNullOrEmpty(subject.Id))
+        try
         {
-            jsonObj["id"] = subject.Id;
+            return Util.SerializeContexts(contexts.Select(c => Model(c)!).ToList());
         }
+        catch (ArgumentException e)
+        {
+            throw new ArgumentException($"invalid @context: {e.Message}");
+        }
+    }
 
-        var result = new CredentialData();
-        foreach (var kvp in jsonObj)
+    private static void RequireTypes(IEnumerable<string> types, string member)
+    {
+        var i = 0;
+        foreach (var type in types)
         {
-            result[kvp.Key] = kvp.Value;
+            if (string.IsNullOrEmpty(type)) throw new ArgumentException($"{member}[{i}].type is required");
+            i++;
         }
+    }
+
+    private static object OneOrMany<T>(List<T> items, Func<T, Dictionary<string, object?>> serialize) =>
+        items.Count == 1 ? serialize(items[0]) : items.Select(serialize).ToList();
+
+    private static Dictionary<string, object?> SerializeSubject(Subject subject)
+    {
+        var result = new Dictionary<string, object?>();
+        foreach (var (key, value) in subject.CustomFields) result[key] = value;
+        if (!string.IsNullOrEmpty(subject.Id)) result["id"] = subject.Id;
         return result;
     }
 
-    /// <summary>
-    /// Serializes schemas to JSON-LD compatible format.
-    /// </summary>
-    private static object SerializeSchemas(List<Schema> schemas)
+    private static Dictionary<string, object?> SerializeStatus(Status status)
     {
-        if (schemas.Count == 0)
-        {
-            return null!;
-        }
-
-        if (schemas.Count == 1)
-        {
-            return SerializeSchema(schemas[0]);
-        }
-
-        return Util.MapSlice(schemas, SerializeSchema);
-    }
-
-    /// <summary>
-    /// Serializes a single schema to JSON object.
-    /// </summary>
-    private static CredentialData SerializeSchema(Schema schema)
-    {
-        return new CredentialData
-        {
-            ["id"] = schema.Id,
-            ["type"] = schema.Type
-        };
-    }
-
-    /// <summary>
-    /// Serializes statuses to JSON-LD compatible format.
-    /// </summary>
-    private static object SerializeStatuses(List<Status> statuses)
-    {
-        if (statuses.Count == 0)
-        {
-            return null!;
-        }
-
-        if (statuses.Count == 1)
-        {
-            return SerializeStatus(statuses[0]);
-        }
-
-        return Util.MapSlice(statuses, SerializeStatus);
-    }
-
-    /// <summary>
-    /// Serializes a single status to JSON object.
-    /// </summary>
-    private static CredentialData SerializeStatus(Status status)
-    {
-        var result = new CredentialData();
-
-        if (!string.IsNullOrEmpty(status.Id))
-        {
-            result["id"] = status.Id;
-        }
-
-        if (!string.IsNullOrEmpty(status.Type))
-        {
-            result["type"] = status.Type;
-        }
-
-        if (!string.IsNullOrEmpty(status.StatusPurpose))
-        {
-            result["statusPurpose"] = status.StatusPurpose;
-        }
-
-        if (!string.IsNullOrEmpty(status.StatusListIndex))
-        {
-            result["statusListIndex"] = status.StatusListIndex;
-        }
-
+        var result = new Dictionary<string, object?> { ["type"] = status.Type };
+        if (!string.IsNullOrEmpty(status.Id)) result["id"] = status.Id;
+        if (!string.IsNullOrEmpty(status.StatusPurpose)) result["statusPurpose"] = status.StatusPurpose;
+        if (!string.IsNullOrEmpty(status.StatusListIndex)) result["statusListIndex"] = status.StatusListIndex;
         if (!string.IsNullOrEmpty(status.StatusListCredential))
         {
             result["statusListCredential"] = status.StatusListCredential;
         }
-
         return result;
     }
 
-    /// <summary>
-    /// Parses context from CredentialData.
-    /// </summary>
-    public static void ParseContext(CredentialData c, CredentialContents contents)
+    /// <summary>@context, type, issuer and credentialSubject present and non-empty; values are not judged.</summary>
+    public static void RequireCredentialProperties(IReadOnlyDictionary<string, object> credential)
     {
-        if (c.TryGetValue("@context", out var contextObj) && contextObj is List<object> contextList)
+        foreach (var name in RequiredProperties)
         {
-            foreach (var ctx in contextList)
+            var empty = !credential.TryGetValue(name, out var value) || value switch
             {
-                if (ctx is string || ctx is Dictionary<string, object>)
-                {
-                    contents.Context.Add(ctx);
-                }
-                else
-                {
-                    throw new ArgumentException($"Unsupported context type: {ctx.GetType()}");
-                }
-            }
+                null => true,
+                string s => s.Length == 0,
+                System.Collections.ICollection c => c.Count == 0,
+                _ => false,
+            };
+            if (empty) throw new ArgumentException($"credential is missing {name}");
         }
     }
 
+    // ---- checks --------------------------------------------------------------
+
     /// <summary>
-    /// Parses ID from CredentialData.
+    /// Go executeOptions: schema, revocation and proof (Go runs these concurrently), then the validity window.
     /// </summary>
-    public static void ParseId(CredentialData c, CredentialContents contents)
+    public static void RunChecks(CredentialData document, CredentialOptions options, Action verifyProof,
+        Action? checkTimeClaims = null)
     {
-        if (c.TryGetValue("id", out var idObj) && idObj is string id)
+        if (options.IsValidateSchema) CredentialSchemaValidator.Validate(document, options.SchemaLoader);
+        if (options.IsCheckRevocation) CheckRevocation(document, options);
+        if (options.IsVerifyProof) verifyProof();
+        if (options.IsCheckExpiration)
         {
-            contents.Id = id;
+            Vcdm.CheckValidityPeriod(document, "credential", options.Leeway);
+            checkTimeClaims?.Invoke();
         }
     }
+
+    private static void CheckRevocation(CredentialData credential, CredentialOptions options)
+    {
+        if (!credential.TryGetValue("credentialStatus", out var raw) || raw == null) return;
+        if (Model(raw) is not Dictionary<string, object?> status)
+        {
+            throw new InvalidOperationException("credentialStatus must be an object");
+        }
+        if (status.Count == 0) return;
+
+        var url = Required(status, "statusListCredential");
+        var index = Required(status, "statusListIndex");
+        if (!int.TryParse(index, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var position))
+        {
+            throw new InvalidOperationException($"invalid credentialStatus.statusListIndex: \"{index}\"");
+        }
+
+        bool revoked;
+        try
+        {
+            revoked = (options.StatusListClient ?? new StatusListClient()).FetchAndCheckRevocation(url, position);
+        }
+        catch (Exception e)
+        {
+            throw new InvalidOperationException($"failed to check revocation: {e.Message}", e);
+        }
+        if (revoked) throw new InvalidOperationException("credential is revoked");
+
+        static string Required(Dictionary<string, object?> status, string name) =>
+            status.GetValueOrDefault(name) is string { Length: > 0 } value
+                ? value
+                : throw new InvalidOperationException($"credentialStatus.{name} must be a non-empty string");
+    }
+
+    // ---- canonicalization support (used by Canonicalizer and DID v1) ----------
 
     /// <summary>
     /// Standardizes a dictionary into JSON-LD compatible format.
@@ -407,323 +482,4 @@ internal static class CredentialHelper
                 return null;
         }
     }
-
-    /// <summary>
-    /// Parses types from CredentialData.
-    /// </summary>
-    public static void ParseTypes(CredentialData c, CredentialContents contents)
-    {
-        if (c.TryGetValue("type", out var typeObj))
-        {
-            if (typeObj is string typeStr)
-            {
-                contents.Types.Add(typeStr);
-            }
-            else if (typeObj is List<object> typeList)
-            {
-                foreach (var t in typeList)
-                {
-                    if (t is string typeString)
-                    {
-                        contents.Types.Add(typeString);
-                    }
-                }
-            }
-            else
-            {
-                throw new ArgumentException($"Unsupported type field: {typeObj.GetType()}");
-            }
-        }
-    }
-
-    /// <summary>
-    /// Parses issuer from CredentialData.
-    /// </summary>
-    public static void ParseIssuer(CredentialData c, CredentialContents contents)
-    {
-        if (c.TryGetValue("issuer", out var issuerObj) && issuerObj is string issuer)
-        {
-            contents.Issuer = issuer;
-        }
-    }
-
-    /// <summary>
-    /// Parses dates from CredentialData.
-    /// </summary>
-    public static void ParseDates(CredentialData c, CredentialContents contents)
-    {
-        if (c.TryGetValue("validFrom", out var validFromObj) && validFromObj is string validFromStr)
-        {
-            if (Common.Util.Rfc3339.TryParse(validFromStr, out var validFrom))
-            {
-                contents.ValidFrom = validFrom.UtcDateTime;
-            }
-        }
-
-        if (c.TryGetValue("validUntil", out var validUntilObj) && validUntilObj is string validUntilStr)
-        {
-            if (Common.Util.Rfc3339.TryParse(validUntilStr, out var validUntil))
-            {
-                contents.ValidUntil = validUntil.UtcDateTime;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Parses subject from CredentialData.
-    /// </summary>
-    public static void ParseSubject(CredentialData c, CredentialContents contents)
-    {
-        if (!c.TryGetValue("credentialSubject", out var subjectRaw) || subjectRaw == null)
-        {
-            return;
-        }
-
-        if (subjectRaw is string subjectId)
-        {
-            contents.Subject.Add(new Subject { Id = subjectId });
-        }
-        else if (subjectRaw is Dictionary<string, object> subjectDict)
-        {
-            var parsed = SubjectFromJson(subjectDict);
-            contents.Subject.Add(parsed);
-        }
-        else if (subjectRaw is List<object> subjectList)
-        {
-            foreach (var raw in subjectList)
-            {
-                if (raw is Dictionary<string, object> subDict)
-                {
-                    var parsed = SubjectFromJson(subDict);
-                    contents.Subject.Add(parsed);
-                }
-                else
-                {
-                    throw new ArgumentException($"Unsupported subject format: {raw.GetType()}");
-                }
-            }
-        }
-        else
-        {
-            throw new ArgumentException($"Unsupported subject format: {subjectRaw.GetType()}");
-        }
-    }
-
-    /// <summary>
-    /// Creates a credential subject from a JSON object.
-    /// </summary>
-    public static Subject SubjectFromJson(Dictionary<string, object> subjectObj)
-    {
-        var (flds, rest) = Util.SplitJsonObj(subjectObj, "id");
-
-        var id = flds.TryGetValue("id", out var idObj) && idObj is string idStr ? idStr : "";
-
-        return new Subject { Id = id, CustomFields = rest };
-    }
-
-    /// <summary>
-    /// Parses schema from CredentialData.
-    /// </summary>
-    public static void ParseSchema(CredentialData c, CredentialContents contents)
-    {
-        if (!c.TryGetValue("credentialSchema", out var schemaRaw) || schemaRaw == null)
-        {
-            return;
-        }
-
-        if (schemaRaw is Dictionary<string, object> schemaDict)
-        {
-            var parsed = ParseSchemaId(schemaDict);
-            contents.Schemas.Add(parsed);
-        }
-        else if (schemaRaw is List<object> schemaList)
-        {
-            foreach (var raw in schemaList)
-            {
-                var parsed = ParseSchemaId(raw);
-                contents.Schemas.Add(parsed);
-            }
-        }
-        else
-        {
-            throw new ArgumentException($"Unsupported schema format: {schemaRaw.GetType()}");
-        }
-    }
-
-    /// <summary>
-    /// Parses a Schema from a value.
-    /// </summary>
-    private static Schema ParseSchemaId(object value)
-    {
-        var schema = new Schema();
-        
-        switch (value)
-        {
-            case string schemaId:
-                schema.Id = schemaId;
-                break;
-            case Dictionary<string, object> schemaDict:
-                if (schemaDict.TryGetValue("id", out var idObj) && idObj is string id)
-                {
-                    schema.Id = id;
-                }
-                if (schemaDict.TryGetValue("type", out var typeObj) && typeObj is string type)
-                {
-                    schema.Type = type;
-                }
-                break;
-            default:
-                throw new ArgumentException($"Invalid schema format: {value.GetType()}");
-        }
-
-        return schema;
-    }
-
-    /// <summary>
-    /// Parses status from CredentialData.
-    /// </summary>
-    public static void ParseStatus(CredentialData c, CredentialContents contents)
-    {
-        if (!c.TryGetValue("credentialStatus", out var statusRaw) || statusRaw == null)
-        {
-            return;
-        }
-
-        if (statusRaw is Dictionary<string, object> statusDict)
-        {
-            var parsed = ParseStatusEntry(statusDict);
-            contents.CredentialStatus.Add(parsed);
-        }
-        else if (statusRaw is List<object> statusList)
-        {
-            foreach (var raw in statusList)
-            {
-                if (raw is Dictionary<string, object> statusMap)
-                {
-                    var parsed = ParseStatusEntry(statusMap);
-                    contents.CredentialStatus.Add(parsed);
-                }
-                else
-                {
-                    throw new ArgumentException($"Unsupported status format: {raw.GetType()}");
-                }
-            }
-        }
-        else
-        {
-            throw new ArgumentException($"Unsupported status format: {statusRaw.GetType()}");
-        }
-    }
-
-    /// <summary>
-    /// Parses a single status entry from a JSON object.
-    /// </summary>
-    private static Status ParseStatusEntry(Dictionary<string, object> status)
-    {
-        var s = new Status();
-
-        if (status.TryGetValue("id", out var idObj) && idObj is string id)
-        {
-            s.Id = id;
-        }
-
-        if (status.TryGetValue("type", out var typeObj) && typeObj is string type)
-        {
-            s.Type = type;
-        }
-
-        if (status.TryGetValue("statusPurpose", out var purposeObj) && purposeObj is string purpose)
-        {
-            s.StatusPurpose = purpose;
-        }
-
-        if (status.TryGetValue("statusListIndex", out var indexObj) && indexObj is string index)
-        {
-            s.StatusListIndex = index;
-        }
-
-        if (status.TryGetValue("statusListCredential", out var credObj) && credObj is string cred)
-        {
-            s.StatusListCredential = cred;
-        }
-
-        return s;
-    }
-
-    /// <summary>
-    /// Parses a string field from a JSON object.
-    /// </summary>
-    public static string ParseStringField(Dictionary<string, object> obj, string fieldName)
-    {
-        if (obj.TryGetValue(fieldName, out var value))
-        {
-            if (value is string str)
-            {
-                return str;
-            }
-            throw new ArgumentException($"Field {fieldName} must be a string, got {value.GetType()}");
-        }
-
-        return "";
-    }
-
-    /// <summary>
-    /// Validates a credential against its schema.
-    /// </summary>
-    public static void ValidateCredential(CredentialData m)
-    {
-        var copyMap = Util.ShallowCopyObj(m);
-
-        var requiredKeys = new[] { "type", "credentialSchema", "credentialSubject" };
-        var schemaList = new List<object>();
-
-        foreach (var key in requiredKeys)
-        {
-            if (!copyMap.ContainsKey(key))
-            {
-                throw new ArgumentException($"{key} is required");
-            }
-            if (key == "credentialSchema")
-            {
-                schemaList = ConvertToArray(copyMap[key]);
-            }
-        }
-
-        // TODO: Implement schema validation using JSON schema validator
-        // For now, just validate that schema IDs are present
-        foreach (var schema in schemaList)
-        {
-            var schemaJson = JsonSerializer.Serialize(schema);
-            var schemaMap = JsonSerializer.Deserialize<Dictionary<string, object>>(schemaJson);
-
-            if (schemaMap == null || !schemaMap.ContainsKey("id"))
-            {
-                throw new ArgumentException("credentialSchema.id is required");
-            }
-
-            if (schemaMap["id"] is not string schemaId || string.IsNullOrEmpty(schemaId))
-            {
-                throw new ArgumentException("credentialSchema.id must be a non-empty string");
-            }
-
-            // TODO: Validate against schema using JSON schema validator
-        }
-    }
-
-    /// <summary>
-    /// Converts a value to an array.
-    /// </summary>
-    private static List<object> ConvertToArray(object? value)
-    {
-        if (value == null)
-        {
-            return new List<object>();
-        }
-        if (value is List<object> arr)
-        {
-            return arr;
-        }
-        return new List<object> { value };
-    }
 }
-

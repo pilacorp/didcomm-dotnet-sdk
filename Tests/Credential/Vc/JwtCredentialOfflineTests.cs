@@ -5,6 +5,7 @@ using System.Text.Json;
 using Org.BouncyCastle.Asn1.Sec;
 using Org.BouncyCastle.Math;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
+using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
@@ -120,7 +121,9 @@ public class JwtCredentialOfflineTests
         for (var i = 0; i < 8; i++)
         {
             var cred = JwtCredential.NewJwtCredential(contents, CredentialOpts.WithResolver(resolver));
-            cred.AddProof(Priv);
+            // AddProof(hex) is secp256k1 only (as in Go); P-256 signs through a provider.
+            if (p256) cred.AddProofByProvider(P256Provider.FromHex(Priv));
+            else cred.AddProof(Priv);
             var token = (string)cred.Serialize();
             var parts = token.Split('.');
 
@@ -155,6 +158,34 @@ public class JwtCredentialOfflineTests
         var resolver = new MapResolver(IssuerDoc("did:example:interop", p256));
         JwtCredential.ParseJwtCredential(p256 ? GoIssuedP256 : GoIssuedK1)
             .Verify(CredentialOpts.WithOffline(), CredentialOpts.WithResolver(resolver));
+    }
+
+    // Go refuseOverwrite: re-signing is refused unless WithReplaceProof is passed.
+    [Fact]
+    public void AddProof_OnAlreadySignedCredential_RefusedWithoutReplaceProof()
+    {
+        var resolver = new MapResolver(IssuerDoc(Did, p256: false));
+        var contents = new CredentialContents
+        {
+            Context = new List<object> { "https://www.w3.org/ns/credentials/v2" },
+            Id = "urn:uuid:1",
+            Issuer = Did,
+            Types = new List<string> { "VerifiableCredential" },
+            Subject = new List<Subject> { new() { Id = "did:example:subject" } },
+            ValidFrom = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+        };
+        var cred = JwtCredential.NewJwtCredential(contents, CredentialOpts.WithResolver(resolver));
+        cred.AddProof(Priv);
+        var first = (string)cred.Serialize();
+
+        var ex = Assert.Throws<InvalidOperationException>(() => cred.AddProof(Priv));
+        Assert.Contains("already signed", ex.Message);
+
+        // WithReplaceProof allows it and produces a valid (re-)signed token.
+        cred.AddProof(Priv, CredentialOpts.WithReplaceProof());
+        JwtCredential.ParseJwtCredential((string)cred.Serialize())
+            .Verify(CredentialOpts.WithOffline(), CredentialOpts.WithResolver(resolver));
+        Assert.NotNull(first);
     }
 
     private sealed class MapResolver : IDidDocumentResolver

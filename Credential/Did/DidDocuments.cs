@@ -9,8 +9,16 @@ public static class DidDocuments
     public const string Secp256k1VmType = "EcdsaSecp256k1VerificationKey2019";
     public const string MultikeyVmType = "Multikey";
 
-    public static DidDocument BuildDidDocument(string publicKeyHex, string didIdentifier, string didType = "people")
+    /// <summary>
+    /// The DID v1 document (Go's <c>did.generateDIDDocument</c>): security/v1 first, self-controlled.
+    /// A non-empty type or hash overrides the same metadata key; empty ones add nothing.
+    /// </summary>
+    public static DidDocument BuildDidDocument(string publicKeyHex, string didIdentifier, string didType = "people",
+        IReadOnlyDictionary<string, object>? metadata = null, string hash = "")
     {
+        var docMetadata = new Dictionary<string, object>(metadata ?? new Dictionary<string, object>());
+        if (!string.IsNullOrEmpty(didType)) docMetadata["type"] = didType;
+        if (!string.IsNullOrEmpty(hash)) docMetadata["hash"] = hash;
         var vm = new VerificationMethodEntry
         {
             Id = $"{didIdentifier}#key-1",
@@ -26,7 +34,7 @@ public static class DidDocuments
             VerificationMethod = [vm],
             Authentication = [vm.Id],
             AssertionMethod = [vm.Id],
-            DidDocumentMetadata = new Dictionary<string, object> { ["type"] = didType, ["hash"] = "" }
+            DidDocumentMetadata = docMetadata
         };
     }
 
