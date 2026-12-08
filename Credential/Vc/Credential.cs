@@ -302,7 +302,10 @@ public static class CredentialOpts
         if (!string.IsNullOrEmpty(key)) o.VerificationMethodKey = key;
     };
 
-    /// <summary>Validates the whole document against every credentialSchema.</summary>
+    /// <summary>
+    /// Validates the whole document against every credentialSchema. Without <see cref="WithSchemaLoader"/> the schema
+    /// id is loaded as Go loads it: any http(s) host or a <c>file://</c> path, so use a loader for untrusted input.
+    /// </summary>
     public static CredentialOpt WithSchemaValidation() => o => o.IsValidateSchema = true;
 
     /// <summary>Supplies the schema bytes for a credentialSchema id (instead of fetching the id).</summary>
@@ -454,7 +457,7 @@ public static class Credential
     {
         try
         {
-            using var header = JsonDocument.Parse(U.Base64UrlDecode(jwt[..jwt.IndexOf('.')]));
+            using var header = JsonDocument.Parse(U.RawUrlDecode(jwt[..jwt.IndexOf('.')]));
             return header.RootElement.ValueKind == JsonValueKind.Object
                    && header.RootElement.TryGetProperty("typ", out var typ) && typ.ValueKind == JsonValueKind.String
                 ? typ.GetString()

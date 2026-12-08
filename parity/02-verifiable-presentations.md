@@ -4,7 +4,7 @@ Checked against go-credential-sdk v1.14.1. Go interop in both directions: JSON-L
 
 Deliberate difference: JSON-LD verification requires every checked proof to be signed by `holder` (Go does not compare them).
 
-Differential audit: both SDKs were fed the same inputs for every behaviour case except VP-010 (success path) and VP-155.
+Differential audit: both SDKs were fed the same inputs for every behaviour case.
 
 | ID | Result | Test / reason |
 |---|---|---|
@@ -42,7 +42,7 @@ Differential audit: both SDKs were fed the same inputs for every behaviour case 
 | VP-007 | ✅ same | VpBuildAndParseTests.ParsePresentation_DetectsTheFormat |
 | VP-008 | ✅ same | VpBuildAndParseTests.ParsePresentation_DetectsTheFormat |
 | VP-009 | ✅ same | VpBuildAndParseTests.ParsePresentation_DetectsTheFormat |
-| VP-010 | ⚠️ unverified | only the failure path was run on both sides: the call takes no resolver, and the default one cannot reach a local stub |
+| VP-010 | ✅ same | GoHttpTests.WithoutAResolver_VerifyReadsTheDidDocumentFromTheBaseUrl; Go and .NET run on the same stub and Go-signed inputs (success and failure) |
 | VP-011 | ✅ same | VpBuildAndParseTests.RoundTrips |
 | VP-012 | ✅ same | VpBuildAndParseTests.RoundTrips |
 | VP-013 | ✅ same | VpBuildAndParseTests.JwtAndJoseParsers_Refuse |
@@ -187,6 +187,6 @@ Differential audit: both SDKs were fed the same inputs for every behaviour case 
 | VP-152 | ✅ same | VpSignAndVerifyTests.HolderShapes (no public parsed-contents model, as in Go; the holder id is what signing and binding use) |
 | VP-153 | ✅ same | VpSignAndVerifyTests.AccessorsAndDefaults |
 | VP-154 | ✅ same | VpSignAndVerifyTests.AccessorsAndDefaults |
-| VP-155 | ❌ differs | the default HTTP resolver refuses private and loopback hosts, unlike Go; not differential-tested |
+| VP-155 | ✅ same | GoHttpTests (redirect targets, 9-redirect limit, loopback); strictness: new VerificationMethodResolver(url, allowPrivateHosts: false) |
 | VP-156 | ✅ same | VpSignAndVerifyTests.AccessorsAndDefaults |
 | VP-157 | ✅ same | VpSignAndVerifyTests.AccessorsAndDefaults |

@@ -2,7 +2,7 @@
 
 Checked against go-credential-sdk v1.14.1. Go interop (both directions, same hash and contents): JSON-LD P-256 and secp256k1, VC 1.1 JWT, vc+jwt, vc+sd-jwt (+ presented subset, sha-512), external signing, ecdsa-sd base and derived.
 
-Differential audit: both SDKs were fed the same inputs. Not exercised that way: VC-033, VC-044..047 (N/A), VC-049, VC-063 default fetch.
+Differential audit: both SDKs were fed the same inputs. Not exercised that way: VC-044..047 (N/A).
 
 | ID | Result | Test / reason |
 |---|---|---|
@@ -34,7 +34,7 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-A26 | ✅ same | CredentialOpts (plus .NET-only WithOffline, WithStatusListClient) |
 | VC-A27 | ✅ same | SdJwtRequiresJoseException, JoseCredential.TypeVcJwt/TypeVcSdJwt/TypeEnvelopedVc/TypeJose |
 | VC-001 | ✅ same | VcContentAndOptionTests.Contents_RequireTheDataModelProperties |
-| VC-002 | ✅ same | VcContentAndOptionTests.Contents_RequireTheDataModelProperties Audit: .NET also refuses credentialSubject {} built from an empty Subject (as the reference says); Go accepts it at build and then refuses to parse it. |
+| VC-002 | ✅ same | VcContentAndOptionTests.Contents_RequireTheDataModelProperties An empty Subject builds as in Go (JSON and JWT build, parsing the JSON form refuses; JOSE refuses), VcContentAndOptionTests.Contents_AnEmptySubjectBuildsAsInGo. |
 | VC-003 | ✅ same | VcContentAndOptionTests.Contents_RequireTheDataModelProperties |
 | VC-004 | ✅ same | VcContentAndOptionTests.Contents_RefuseBadContextEntries |
 | VC-005 | ✅ same | VcContentAndOptionTests.Contents_RefuseBadContextEntries |
@@ -55,7 +55,7 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-021 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
 | VC-022 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
 | VC-023 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
-| VC-024 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat Audit: .NET refuses what Go reads: lone surrogate escapes and JSON nested deeper than 64. |
+| VC-024 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat Lone surrogate escapes read as U+FFFD and nesting up to 256 levels, as Go (GoJsonLimitsTests); Go nests to 10000, past 256 .NET refuses (stack safety). |
 | VC-025 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |
 | VC-026 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |
 | VC-027 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |
@@ -64,7 +64,7 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-030 | ✅ same | VcContentAndOptionTests.ParseCredential_UnwrapsAnEnvelopeOnce |
 | VC-031 | ✅ same | VcContentAndOptionTests.ParseCredential_UnwrapsAnEnvelopeOnce |
 | VC-032 | ✅ same | VcContentAndOptionTests.ParseCredential_UnwrapsAnEnvelopeOnce |
-| VC-033 | ⚠️ unverified | only the schema half was seen on both sides: the call takes no resolver, and the default one cannot reach a local stub |
+| VC-033 | ✅ same | GoHttpTests.WithoutAResolver_VerifyReadsTheDidDocumentFromTheBaseUrl; Go and .NET run on the same stub and Go-signed inputs (schema by URL on loopback) |
 | VC-034 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
 | VC-035 | ✅ same | VcContentAndOptionTests.ExtractField_WalksObjectsOnly (also works on constructor-built credentials, where Go returns nil) |
 | VC-036 | ✅ same | VcContentAndOptionTests.ExtractField_WalksObjectsOnly (also works on constructor-built credentials, where Go returns nil) |
@@ -80,7 +80,7 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-046 | N/A | Go internal parse helpers with no production caller; the unused .NET copies were removed |
 | VC-047 | N/A | Go internal parse helpers with no production caller; the unused .NET copies were removed |
 | VC-048 | ✅ same | VcContentAndOptionTests.Options_Defaults (default resolver is built when first needed) |
-| VC-049 | ⚠️ unverified | no differential run: the default HTTP resolver refuses private and loopback hosts, unlike Go, so it cannot be pointed at a local stub (unit test only) |
+| VC-049 | ✅ same | GoHttpTests.WithoutAResolver_VerifyReadsTheDidDocumentFromTheBaseUrl; Go and .NET run on the same stub and Go-signed inputs |
 | VC-050 | ✅ same | VcContentAndOptionTests.Options_Defaults (default resolver is built when first needed) |
 | VC-051 | ✅ same | VcContentAndOptionTests.Constructors_RunTheChecksAndIgnoreTheKeyOption |
 | VC-052 | ✅ same | VcContentAndOptionTests.Constructors_RunTheChecksAndIgnoreTheKeyOption |
@@ -94,8 +94,8 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-060 | ✅ same | VcContentAndOptionTests.ASignatureIsNotReplacedSilently |
 | VC-061 | ✅ same | VcContentAndOptionTests.JsonLdSigning_RefusesReplaceProof_AndNullSigners |
 | VC-062 | ✅ same | VcContentAndOptionTests.JsonLdSigning_RefusesReplaceProof_AndNullSigners |
-| VC-063 | ✅ same | SchemaAndJcsTests.DefaultFetchValidatesAtBuildAndAtVerify (default client with a test-only address allowance for the local stub; a public https schema was also fetched by hand). Unlike Go, local files and private hosts are never read (DI-231) |
-| VC-064 | ✅ same | VcContentAndOptionTests.SchemaValidation_AcceptsAValidSubject_AndRejectsABadOne Audit: .NET refuses a schema with "allOf":[], Go accepts it. |
+| VC-063 | ✅ same | SchemaAndJcsTests.DefaultFetchValidatesAtBuildAndAtVerify; default fetch as Go (DI-231) |
+| VC-064 | ✅ same | VcContentAndOptionTests.SchemaValidation_AcceptsAValidSubject_AndRejectsABadOne Empty allOf/anyOf/oneOf/enum/type lists are ignored as by Go (SchemaAndJcsTests.Keywords). |
 | VC-065 | ✅ same | VcContentAndOptionTests.SchemaValidation_AcceptsAValidSubject_AndRejectsABadOne |
 | VC-066 | ✅ same | VcContentAndOptionTests.SchemaValidation_AcceptsAValidSubject_AndRejectsABadOne |
 | VC-067 | ✅ same | VcContentAndOptionTests.SchemaValidation_Errors |
@@ -107,7 +107,7 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-073 | ✅ same | VcContentAndOptionTests.ValidityWindow |
 | VC-074 | ✅ same | VcContentAndOptionTests.ValidityWindow |
 | VC-075 | ✅ same | VcContentAndOptionTests.ValidityWindow |
-| VC-076 | ✅ same | VcContentAndOptionTests.ValidityWindow Audit: .NET also refuses year 0000 and offsets that leave years 1-9999, which Go parses. |
+| VC-076 | ✅ same | VcContentAndOptionTests.ValidityWindow Year 0000 and instants outside years 1-9999 are read as Go reads them, clamped for comparison (VcDateLimitTests). |
 | VC-077 | ✅ same | VcContentAndOptionTests.ValidityWindow |
 | VC-078 | ✅ same | VcContentAndOptionTests.ValidityWindow |
 | VC-079 | ✅ same | VcContentAndOptionTests.ValidityWindow |
@@ -127,7 +127,7 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-093 | ✅ same | VcContentAndOptionTests.Revocation_MalformedStatus |
 | VC-094 | ✅ same | VcContentAndOptionTests.Revocation_MalformedStatus |
 | VC-095 | ✅ same | VcContentAndOptionTests.Revocation_MalformedStatus |
-| VC-096 | ✅ same | VcContentAndOptionTests.Revocation_FailsClosed Audit: .NET refuses a response with no or null "data" (Go reports not revoked), and its default client refuses redirects and private hosts. |
+| VC-096 | ✅ same | VcContentAndOptionTests.Revocation_FailsClosed Audit: A response with no or null "data" reports not revoked, as Go (StatusListResponseTests). Default client follows redirects and reaches private hosts as Go (GoHttpTests); strictness: StatusListClient(allowPrivateHosts: false). |
 | VC-097 | ✅ same | VcJsonSigningTests.SuiteFollowsTheKey; GoVcInteropTests |
 | VC-098 | ✅ same | VcJsonSigningTests.SuiteFollowsTheKey; GoVcInteropTests |
 | VC-099 | ✅ same | VcJsonSigningTests.SuiteFollowsTheKey; GoVcInteropTests |
@@ -171,11 +171,11 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-137 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
 | VC-138 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
 | VC-139 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
-| VC-140 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused Audit: .NET also refuses a line break inside the jws, which Go ignores. |
+| VC-140 | ✅ same | VcJsonSigningTests.ForgedOrDowngradedProofsAreRefused |
 | VC-141 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests |
 | VC-142 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests |
 | VC-143 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests |
-| VC-144 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests Audit: for a number or boolean "proof" member Go Hash() errors and .NET returns a hash. |
+| VC-144 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests VcHashProofShapeTests: same digest or refusal for any shape of "proof". |
 | VC-145 | ✅ same | VcJsonSigningTests.Hash_IsStable_CoversTheProof_AndIgnoresKeyOrder; GoVcInteropTests |
 | VC-146 | ✅ same | VcJsonSigningTests.Hash_PinnedFixture |
 | VC-147 | ✅ same | VcJsonSigningTests.TokenHash_IsOfTheExactString; GoVcInteropTests |
@@ -191,7 +191,7 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-157 | ✅ same | VcTokenTests.Jwt11_ExternalSignatures; GoVcInteropTests.Secp256k1Jwt_IsTheTokenGoIssues |
 | VC-158 | ✅ same | VcTokenTests.Jwt11_ExternalSignatures; GoVcInteropTests.Secp256k1Jwt_IsTheTokenGoIssues |
 | VC-159 | ✅ same | VcTokenTests.Jwt11_AParsedTokenReSignsWithoutKeyCheck |
-| VC-160 | ✅ same | VcTokenTests.Jwt11_AParsedTokenReSignsWithoutKeyCheck Audit: .NET refuses non-zero trailing base64url bits in a signature, which Go accepts. |
+| VC-160 | ✅ same | VcTokenTests.Jwt11_AParsedTokenReSignsWithoutKeyCheck Non-zero trailing base64url bits are accepted as Go accepts them (GoBase64Tests). |
 | VC-161 | ✅ same | VcTokenTests.Jwt11_Unsigned |
 | VC-162 | ✅ same | VcTokenTests.Jwt11_Unsigned |
 | VC-163 | ✅ same | VcTokenTests.Jwt11_Payload |

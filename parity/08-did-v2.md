@@ -85,7 +85,7 @@ D2-055 | ✅ same | GeneratorTests.ValidateRules, ParsedDocumentsHashAndValidate
 D2-056 | ✅ same | GeneratorTests.ValidateRules, ParsedDocumentsHashAndValidateLikeGo; DocumentTests
 D2-057 | ✅ same | DocumentTests.DocHashVectors
 D2-058 | ✅ same | SubDidRuleTests.PossessionRefusals
-D2-059 | ✅ same | GeneratorTests.ParsedDocumentsHashAndValidateLikeGo (Go hashes). Edge: repeated members are last-wins in .NET, merged by encoding/json in Go
+D2-059 | ✅ same | GeneratorTests.ParsedDocumentsHashAndValidateLikeGo (Go hashes). Repeated members merge as encoding/json merges them (GoRepeatedMembersTests; 44 documents compared on both DID document types)
 D2-060 | ✅ same | GeneratorTests.ParsedDocumentsHashAndValidateLikeGo (Go hashes)
 D2-061 | ✅ same | Rfc8785Tests (code owned by agent proofs)
 D2-062 | ✅ same | Rfc8785Tests (code owned by agent proofs)
@@ -110,7 +110,7 @@ D2-080 | ✅ same | VmOpsTests.RejectsDuplicateIdsSecondRevokeAndPurposesOnRevok
 D2-081 | ✅ same | VmOpsTests.RotateAndRevokeHashLikeGo
 D2-082 | ✅ same | VmOpsTests.AddRefusalsLeaveTheDocumentUntouched
 D2-083 | ✅ same | VmOpsTests.ZeroRevokedAtMeansNow
-D2-084 | ❌ differs | deliberate: Go commit #184 (newer than v1.14.1) raises a soft revoke to keyCompromise; VmOpsTests.SoftRevokeThenKeyCompromise
+D2-084 | ✅ same | matches current Go main (#184, newer than v1.14.1, whose text says the second revoke is refused); VmOpsTests.SoftRevokeThenKeyCompromise
 D2-085 | ✅ same | VmOpsTests.RejectsDuplicateIdsSecondRevokeAndPurposesOnRevoked
 D2-086 | ✅ same | VmOpsTests.RejectsDuplicateIdsSecondRevokeAndPurposesOnRevoked
 D2-087 | ✅ same | VmOpsTests.AddRefusalsLeaveTheDocumentUntouched

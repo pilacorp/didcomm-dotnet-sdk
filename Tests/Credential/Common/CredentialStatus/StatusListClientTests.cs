@@ -142,14 +142,26 @@ public class StatusListClientTests
                 "https://issuer.example/status/1", RevokedIndex, "revocation", P256Resolver()));
     }
 
+    // A merged, unsigned member must not slip past the opt-in proof check.
+    [Theory]
+    [InlineData("data")]
+    [InlineData("Data")]
+    public void FetchAndCheck_RepeatedData_CannotChangeTheVerifiedBits(string name)
+    {
+        var clear = StatusListClient.EncodeList(new byte[] { 0x00 });
+        var body = SignedBody()[..^1] + ",\"" + name + "\":{\"credentialSubject\":{\"encodedList\":\"" + clear + "\"}}}";
+        Assert.ThrowsAny<System.Exception>(() => new StatusListClient(_ => body).FetchAndCheckRevocation(
+            "https://issuer.example/status/1", RevokedIndex, "revocation", P256Resolver()));
+    }
+
     [Theory]
     [InlineData("http://169.254.169.254/latest/meta-data/")] // cloud metadata
     [InlineData("http://127.0.0.1/status/1")]                 // loopback
     [InlineData("http://localhost/status/1")]                 // loopback by name
     public void FetchAndCheck_SsrfTarget_BlockedByGuard(string url)
     {
-        // Default client => real HTTP fetch path => ResolverGuard rejects before any request.
-        var client = new StatusListClient();
+        // allowPrivateHosts: false => ResolverGuard rejects before any request.
+        var client = new StatusListClient(allowPrivateHosts: false);
         Assert.Throws<System.InvalidOperationException>(() =>
             client.FetchAndCheckRevocation(url, 0, "revocation"));
     }

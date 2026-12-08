@@ -118,6 +118,21 @@ public class IssueTests
         Assert.Equal(0, calls);
     }
 
+    [Fact] // DC-013: Go was given the bytes ED A0 80, its form of a lone surrogate, and decided the same
+    public void LoneSurrogate()
+    {
+        var lone = new string((char)0xd800, 1); // not a literal: attribute and source encodings would replace it
+        foreach (var request in new[]
+        {
+            new IssueRequest { Issuer = Iss, Vct = "urn:" + lone },
+            new IssueRequest { Issuer = "i" + lone, Vct = Vct },
+            new IssueRequest { Issuer = "urn:" + lone, Vct = Vct },
+        })
+            Assert.Equal(JoseError.InvalidArgument, Assert.Throws<JoseException>(() => DcCredential.Validate(request)).Code);
+        DcCredential.Validate(new IssueRequest { Issuer = "i\U0001F600", Vct = "urn:\U0001F600" });
+        DcCredential.Validate(new IssueRequest { Issuer = "i", Vct = "urn:v", Claims = new Dictionary<string, object?> { ["a"] = lone } });
+    }
+
     [Fact] // DC-012, DC-032, DC-033
     public async Task KeyAndSignerErrors()
     {

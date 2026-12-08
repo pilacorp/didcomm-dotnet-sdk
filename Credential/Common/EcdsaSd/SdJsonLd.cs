@@ -20,7 +20,7 @@ public static class SdJsonLd
     /// Expands a compact JSON-LD document (SafeMode: fails on undefined terms) and, like Go ExpandJSONLD,
     /// refuses a @type or @id that RDF conversion would drop.
     /// </summary>
-    public static JArray ExpandJsonLd(JToken doc) => ContextBudget.Guard("expand", () => Expand(doc, rejectDropped: true));
+    public static JArray ExpandJsonLd(JToken doc) => ContextBudget.Guard("expand", () => Expand(doc, rejectDropped: true), doc);
 
     private static JArray Expand(JToken doc, bool rejectDropped)
     {
@@ -75,7 +75,8 @@ public static class SdJsonLd
     /// <summary>Parses JSON keeping date-like strings as strings (Newtonsoft's default turns them into dates).</summary>
     internal static JToken ParseJson(string json)
     {
-        using var reader = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None };
+        using var reader = new JsonTextReader(new StringReader(json))
+            { DateParseHandling = DateParseHandling.None, MaxDepth = Util.GoShape.Deep.MaxDepth };
         return JToken.ReadFrom(reader);
     }
 
@@ -84,7 +85,7 @@ public static class SdJsonLd
     {
         var initial = ContextBudget.NewContext(null, safeMode: true);
         return initial.CompactDocument(JsonLdExpander.Expand(expanded, initial), context);
-    });
+    }, expanded);
 
     /// <summary>
     /// Converts a JSON-LD document to N-Quads (each ending in "\n"), in toRDF
@@ -93,7 +94,7 @@ public static class SdJsonLd
     public static List<string> ToRdfNQuads(JToken doc) => ToRdfNQuads(doc, strict: false);
 
     internal static List<string> ToRdfNQuads(JToken doc, bool strict) => ContextBudget.Guard("to rdf",
-        () => ToQuads(doc, strict, rejectDropped: false).Select(Processor.NQuads.Serialize).ToList());
+        () => ToQuads(doc, strict, rejectDropped: false).Select(Processor.NQuads.Serialize).ToList(), doc);
 
     /// <summary>Go ToNQuads: sorted lines without URDNA2015 relabeling (canonical only with no blank nodes).</summary>
     public static List<string> ToNQuads(JToken doc) => SortNQuads(ToRdfNQuads(doc));
@@ -107,7 +108,7 @@ public static class SdJsonLd
     /// </summary>
     public static (List<string> NQuads, Dictionary<string, string> IdMap) CanonicalizeWithIdMap(JToken doc)
     {
-        return ContextBudget.Guard("canonicalize", () => Normalize(ToQuads(doc, strict: true, rejectDropped: true)));
+        return ContextBudget.Guard("canonicalize", () => Normalize(ToQuads(doc, strict: true, rejectDropped: true)), doc);
     }
 
     /// <summary>

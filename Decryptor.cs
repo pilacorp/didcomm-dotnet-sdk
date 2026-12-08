@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using Newtonsoft.Json;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
@@ -24,7 +25,9 @@ public static class Decryptor
 {
     private const int TagSize = 16;
 
-    private static readonly System.Text.Json.JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true, MaxDepth = 10000 }; // Go's limit
+    // Go's JWE: names match in any case, a repeated member takes the last string, null keeps the earlier one.
+    private static readonly GoShape Shape = GoShape.Struct(
+        ("protected", GoShape.String), ("iv", GoShape.String), ("ciphertext", GoShape.String), ("tag", GoShape.String));
 
     /// <summary>
     /// Opens a JWE made by <see cref="Encryptor.Encrypt"/> (or Go). The protected header is not
@@ -33,16 +36,17 @@ public static class Decryptor
     /// </summary>
     public static string DecryptJwe(string jweStr, byte[] sharedKey)
     {
-        JWE? jwe;
+        JsonNode? parsed;
         // System.Text.Json, as encoding/json: strict syntax and no number-to-string conversion.
-        try { jwe = System.Text.Json.JsonSerializer.Deserialize<JWE>(jweStr, Options); }
+        try { parsed = Shape.Decode(jweStr); }
         catch (System.Text.Json.JsonException e) { throw new ArgumentException($"unmarshal error: {e.Message}", e); }
-        if (jwe == null) throw new ArgumentException("unmarshal error: not a JSON object");
+        if (parsed == null) throw new ArgumentException("unmarshal error: not a JSON object");
+        string Part(string name) => parsed[name]?.GetValue<string>() ?? "";
 
-        // Go decodes JWE parts with base64.RawURLEncoding (strict: no '=', '+' or '/').
-        var iv = Util.Base64UrlDecode(jwe.IV ?? "");
-        var ciphertext = Util.Base64UrlDecode(jwe.Ciphertext ?? "");
-        var tag = Util.Base64UrlDecode(jwe.Tag ?? "");
+        // As Go (RawURLEncoding): no '=', '+' or '/'; line breaks and unused trailing bits pass. Go exits on bad input.
+        var iv = Util.RawUrlDecode(Part("iv"));
+        var ciphertext = Util.RawUrlDecode(Part("ciphertext"));
+        var tag = Util.RawUrlDecode(Part("tag"));
 
         AesGcm gcm;
         try { gcm = new AesGcm(sharedKey, TagSize); }

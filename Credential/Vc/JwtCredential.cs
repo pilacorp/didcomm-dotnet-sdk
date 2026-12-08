@@ -5,6 +5,7 @@ using Pila.CredentialSdk.DidComm.Credential.Common.Jwt;
 using Pila.CredentialSdk.DidComm.Credential.Common.SdJwt;
 using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
 using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vc;
 
@@ -178,7 +179,7 @@ public class JwtCredential : TokenCredential
             options.RequireResolver("signing"));
 
         var credential = new JwtCredential(EncodeSigningInput(key, "JWT", payload),
-            JsonSerializer.SerializeToElement(payload), document, "", key);
+            JsonSerializer.SerializeToElement(payload, GoShape.Deep), document, "", key);
         credential.ExecuteOptions(options);
         return credential;
     }
@@ -204,10 +205,10 @@ public class JwtCredential : TokenCredential
         JsonElement claims;
         try
         {
-            var bytes = U.Base64UrlDecode(parts[1]);
+            var bytes = U.RawUrlDecode(parts[1]);
             payload = CredentialHelper.TryParseObject(bytes)
                 ?? throw new ArgumentException("failed to unmarshal payload: not a JSON object");
-            claims = JsonSerializer.SerializeToElement(payload);
+            claims = JsonSerializer.SerializeToElement(payload, GoShape.Deep);
         }
         catch (FormatException e)
         {

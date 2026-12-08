@@ -388,11 +388,11 @@ public class IssuerMetadataTests
 
         var stalled = await Assert.ThrowsAsync<FetchException>(() =>
             Get(new Stub(_ => new HttpResponseMessage { Content = new Stalled { Headers = { ContentType = new("application/json") } } })));
-        Assert.Contains("reading body: timed out", stalled.Message);
+        Assert.Equal("safehttp: Get: reading body: context deadline exceeded", stalled.Message);
 
         var failing = await Assert.ThrowsAsync<FetchException>(() =>
             Get(new Stub(r => throw new HttpRequestException("failed for " + r.RequestUri))));
-        Assert.Equal("fetch: request failed", failing.Message);
+        Assert.Equal("safehttp: Get: request failed", failing.Message);
         var network = await Assert.ThrowsAsync<FetchException>(() => Get(new Stub(_ =>
             throw new HttpRequestException("x", new LongSocketException()))));
         Assert.True(network.Message.Length < 220, network.Message);

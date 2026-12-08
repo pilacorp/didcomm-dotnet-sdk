@@ -3,6 +3,7 @@ using Pila.CredentialSdk.DidComm.Credential.Common.Jwt;
 using Pila.CredentialSdk.DidComm.Credential.Common.SdJwt;
 using SdJwtLib = Pila.CredentialSdk.DidComm.Credential.Common.SdJwt.SdJwt;
 using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vc;
 
@@ -221,7 +222,7 @@ public class JoseCredential : TokenCredential
         {
             VerifySignature(options);
             // exp and nbf bound the signature, so they belong to this check, not to the optional window.
-            JwtClaims.CheckTimeClaims(JsonSerializer.SerializeToElement(Document), options.Leeway);
+            JwtClaims.CheckTimeClaims(JsonSerializer.SerializeToElement(Document, GoShape.Deep), options.Leeway);
         });
 
     internal static bool IsCredentialTyp(string typ) =>
@@ -240,7 +241,7 @@ public class JoseCredential : TokenCredential
     {
         try
         {
-            return CredentialHelper.TryParseObject(U.Base64UrlDecode(segment))
+            return CredentialHelper.TryParseObject(U.RawUrlDecode(segment))
                 ?? throw new ArgumentException($"failed to unmarshal {what}: not a JSON object");
         }
         catch (FormatException e)

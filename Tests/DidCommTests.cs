@@ -35,12 +35,22 @@ public class DidCommTests
     [InlineData("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", GoVectors.Edge3)]
     public void UnusualPrivateKeys(string priv, string goSecret) => Assert.Equal(goSecret, Hex(Ecdh.GetFromKeys(PubA, priv)));
 
+    // A scalar that reduces to zero gives Go's all-zero secret unless refused.
+    [Theory]
+    [InlineData("")]
+    [InlineData("00")]
+    [InlineData("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")]
+    [InlineData("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036414101")]
+    [InlineData("000000000000000000000000000000000000000000000000000000000000000001")]
+    public void ZeroScalar(string priv)
+    {
+        Assert.Equal(new byte[32], Ecdh.GetFromKeys(PubA, priv));
+        Assert.Throws<InvalidOperationException>(() => Ecdh.GetFromKeys(PubA, priv, refuseZeroKey: true));
+    }
+
     [Fact]
     public void BadKeysAreRefused()
     {
-        // Go returns 32 zero bytes for these two: not a secret.
-        Assert.Throws<InvalidOperationException>(() => Ecdh.GetFromKeys(PubA, "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"));
-        Assert.Throws<InvalidOperationException>(() => Ecdh.GetFromKeys(PubA, ""));
         foreach (var pub in new[] { "0x" + PubA, "zz", "00", "", "05" + PubA[2..], "04" + PubB[2..^2] + "00", PubA[..^2] })
         {
             Assert.Throws<InvalidOperationException>(() => Ecdh.GetFromKeys(pub, PrivA));

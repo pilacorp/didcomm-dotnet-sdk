@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Newtonsoft.Json;
 using JsonSerializer = System.Text.Json.JsonSerializer;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Dto;
 
@@ -69,7 +70,7 @@ public class Proof
     }
 
     /// <summary>
-    /// Builds a proof from a JSON proof object. Names match exactly; a value that does not fit its typed member goes
+    /// Builds a proof from a JSON proof object. Names match in any case, as Go; a value that does not fit its typed member goes
     /// to <see cref="Extra"/> unchanged. A null typed member counts as unset.
     /// </summary>
     public static Proof FromMap(IEnumerable<KeyValuePair<string, object>> map)
@@ -133,7 +134,7 @@ public class Proof
         // Go decodes with encoding/json, which matches member names case-insensitively.
         var name = Array.Find(Members, m => string.Equals(m, key, StringComparison.OrdinalIgnoreCase));
         if (name == null) return false;
-        var el = JsonSerializer.SerializeToElement(value);
+        var el = JsonSerializer.SerializeToElement(value, GoShape.Deep);
         if (el.ValueKind == JsonValueKind.Null) return true;
 
         if (name is "domain" or "previousProof")
@@ -175,7 +176,7 @@ public class Proof
     // A string or an array of strings, else null.
     private static List<string>? Strings(object? value)
     {
-        var el = JsonSerializer.SerializeToElement(value);
+        var el = JsonSerializer.SerializeToElement(value, GoShape.Deep);
         if (el.ValueKind == JsonValueKind.String) return [el.GetString()!];
         return el.ValueKind == JsonValueKind.Array && el.EnumerateArray().All(e => e.ValueKind == JsonValueKind.String)
             ? el.EnumerateArray().Select(e => e.GetString()!).ToList()

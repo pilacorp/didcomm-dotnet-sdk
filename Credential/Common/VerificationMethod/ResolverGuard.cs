@@ -1,16 +1,55 @@
 using System.Net;
 using System.Net.Sockets;
 
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
+
 namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
 /// <summary>
-/// SSRF guard for HTTP DID resolution: only http/https are allowed, and (unless
-/// explicitly permitted) the target host must not resolve to a loopback,
-/// link-local, private or otherwise non-public address. Pair with disabled
-/// auto-redirects and a response-size cap on the HTTP client.
+/// URL check for HTTP DID resolution and status lists: only http/https are
+/// allowed, and when private hosts are not allowed (allowPrivateHosts: false on
+/// the client; the default allows them, as Go) the target host must not resolve
+/// to a loopback, link-local, private or otherwise non-public address.
 /// </summary>
 public static class ResolverGuard
 {
+    // ponytail: Go reads a body (and inflates a status list) without limit and dies on a hostile one. This ceiling
+    // only turns that into an error; callers set MaxResponseBytes / MaxListBytes for a real cap.
+    internal const int DefaultMaxBytes = 256 << 20;
+
+    /// <summary>
+    /// A GET as Go's http.Client does it, 200 only. With <paramref name="followRedirects"/> (the default client; a
+    /// caller's client keeps its own policy) 301, 302, 303, 307 and 308 are followed, the tenth refused, and every
+    /// target is checked like the first. The client's timeout covers all of it, body included.
+    /// </summary>
+    internal static async Task<string> GetStringAsync(HttpClient client, string url, bool allowPrivateHosts,
+        bool followRedirects, int maxBytes, string what, CancellationToken cancellationToken = default)
+    {
+        // HttpClient.Timeout stops at the headers under ResponseHeadersRead; one deadline covers the body too.
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(client.Timeout);
+        ValidateUrl(url, allowPrivateHosts);
+        using var response = followRedirects
+            ? await GoHttp.GetAsync(client, new Uri(url), cts.Token, next => ValidateUrl(next.OriginalString, allowPrivateHosts))
+                .ConfigureAwait(false)
+            : await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.OK)
+        {
+            throw new HttpRequestException($"{what} API returned non-200 status: {(int)response.StatusCode}");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
+        using var body = new MemoryStream();
+        var buffer = new byte[16 << 10];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, cts.Token).ConfigureAwait(false)) > 0)
+        {
+            if (body.Length + read > maxBytes) throw new InvalidOperationException($"{what} response exceeds size cap");
+            body.Write(buffer, 0, read);
+        }
+        return System.Text.Encoding.UTF8.GetString(body.GetBuffer(), 0, (int)body.Length);
+    }
+
     /// <summary>
     /// Throws when <paramref name="url"/> is not a safe resolution target.
     /// When <paramref name="allowPrivateHosts"/> is false, loopback / link-local

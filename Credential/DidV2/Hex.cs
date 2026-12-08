@@ -44,7 +44,7 @@ public static class Hex
 
     public static byte[] Pad32(BigInteger value)
     {
-        var raw = value.ToByteArray(isUnsigned: true, isBigEndian: true);
+        var raw = BigInteger.Abs(value).ToByteArray(isUnsigned: true, isBigEndian: true); // Go big.Int.Bytes()
         if (raw.Length > 32)
         {
             return raw[^32..];

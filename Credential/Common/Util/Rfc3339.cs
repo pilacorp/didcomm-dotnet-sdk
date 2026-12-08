@@ -13,22 +13,21 @@ public static class Rfc3339
     /// Parses like Go: uppercase T and Z, 4-digit year, 1- or 2-digit hour, seconds required, an optional
     /// '.' or ',' fraction of any length (digits past the 9th are dropped), offset ±hh:mm with hh ≤ 24 and
     /// mm ≤ 60. Throws <see cref="FormatException"/>. Compare results as instants; an offset beyond
-    /// ±14:00, which DateTimeOffset cannot hold, comes back as the same instant in UTC.
+    /// ±14:00, which DateTimeOffset cannot hold, comes back as the same instant in UTC. An instant outside years
+    /// 1-9999 (Go reads year 0000) comes back as <see cref="DateTimeOffset.MinValue"/> or
+    /// <see cref="DateTimeOffset.MaxValue"/>.
     /// </summary>
     public static DateTimeOffset Parse(string s)
     {
-        var (wall, nanos, offsetMinutes) = ParseParts(s);
-        try
-        {
-            wall = wall.AddTicks(nanos / 100);
-            return Math.Abs(offsetMinutes) <= 14 * 60
-                ? new DateTimeOffset(wall, TimeSpan.FromMinutes(offsetMinutes))
-                : new DateTimeOffset(wall.AddMinutes(-offsetMinutes), TimeSpan.Zero);
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            throw Bad(s);
-        }
+        var (wall, nanos, offsetMinutes, yearZero) = ParseParts(s);
+        if (yearZero) return DateTimeOffset.MinValue;
+        var utc = wall.Ticks + nanos / 100 - offsetMinutes * TimeSpan.TicksPerMinute;
+        if (utc < DateTime.MinValue.Ticks) return DateTimeOffset.MinValue;
+        if (utc > DateTime.MaxValue.Ticks) return DateTimeOffset.MaxValue;
+        var local = utc + offsetMinutes * TimeSpan.TicksPerMinute;
+        return Math.Abs(offsetMinutes) <= 14 * 60 && local >= DateTime.MinValue.Ticks && local <= DateTime.MaxValue.Ticks
+            ? new DateTimeOffset(local, TimeSpan.FromMinutes(offsetMinutes))
+            : new DateTimeOffset(utc, TimeSpan.Zero);
     }
 
     public static bool TryParse(string? s, out DateTimeOffset value)
@@ -41,8 +40,9 @@ public static class Rfc3339
     /// <summary>Go's <c>json.Marshal</c> of the time <c>json.Unmarshal</c> reads from <paramref name="s"/>.</summary>
     public static string Normalize(string s)
     {
-        var (wall, nanos, offsetMinutes) = ParseParts(s);
-        return FormatParts(wall, nanos, offsetMinutes);
+        var (wall, nanos, offsetMinutes, yearZero) = ParseParts(s);
+        var text = FormatParts(wall, nanos, offsetMinutes);
+        return yearZero ? "0000" + text[4..] : text;
     }
 
     /// <summary>Go's RFC3339Nano: trailing fraction zeros trimmed, "Z" for a zero offset, else the offset kept.</summary>
@@ -64,8 +64,8 @@ public static class Rfc3339
                + ":" + (a % 60).ToString("D2", CultureInfo.InvariantCulture);
     }
 
-    // ponytail: year 0000 is valid in Go but not in DateTime; it is refused here.
-    private static (DateTime Wall, int Nanos, int OffsetMinutes) ParseParts(string s)
+    // Year 0000, which DateTime lacks, is read as year 0400 (the same calendar) and flagged.
+    private static (DateTime Wall, int Nanos, int OffsetMinutes, bool YearZero) ParseParts(string s)
     {
         ArgumentNullException.ThrowIfNull(s);
         var i = 0;
@@ -126,7 +126,7 @@ public static class Rfc3339
 
         try
         {
-            return (new DateTime(year, month, day, hour, minute, second, DateTimeKind.Unspecified), nanos, offset);
+            return (new DateTime(year == 0 ? 400 : year, month, day, hour, minute, second, DateTimeKind.Unspecified), nanos, offset, year == 0);
         }
         catch (ArgumentOutOfRangeException)
         {

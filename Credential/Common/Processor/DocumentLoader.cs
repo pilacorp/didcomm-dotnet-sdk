@@ -1,8 +1,11 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
+using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Processor;
@@ -53,7 +56,8 @@ public static class ContextFetcher
     /// <summary>
     /// Replaces the process-wide HTTP client and empties the cache (tests, or a service behind an egress proxy).
     /// The non-public address refusal lives in the default client, so a client set here drops it; the time,
-    /// size, scheme and request limits still apply. null restores the default.
+    /// size, scheme and request limits still apply. null restores the default. A client with AllowAutoRedirect on
+    /// follows redirects itself, outside the request count; turn it off to have them counted as Go counts them.
     /// </summary>
     public static void SetHttpClient(HttpClient? client)
     {
@@ -63,7 +67,7 @@ public static class ContextFetcher
     /// <summary>Loads a remote context: a fresh copy per caller, plus the size of the cached bytes.</summary>
     public static (JToken Doc, int Size) Load(Uri uri)
     {
-        var key = uri.AbsoluteUri;
+        var key = uri.OriginalString; // one entry per spelling, as Go keys its cache
         Cached? entry;
         lock (Gate) Cache.TryGetValue(key, out entry);
         if (entry == null)
@@ -94,6 +98,7 @@ public static class ContextFetcher
 
         using var cts = new CancellationTokenSource(FetchTimeout);
         var current = uri;
+        var requested = uri; // the URL of this GET, before any redirect: json-gold resolves an alternate against it
         var redirects = 0;
         for (var requests = 1; ; requests++)
         {
@@ -103,12 +108,8 @@ public static class ContextFetcher
             using var resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
 
             // An alternate is loaded by following it, so it faces the scheme check too, on every response.
-            Uri? alternate = null;
-            foreach (var target in AlternateTargets(resp))
-            {
-                var next = Resolve(current, target);
-                alternate ??= next;
-            }
+            var links = ParseLinkHeader(FirstHeader(resp.Headers, "Link"));
+            foreach (var link in links.Where(l => l.Rel == "alternate" && l.Type == JsonLdType)) Resolve(current, link.Target);
             // Go's http.Client follows only these, and refuses the 10th redirect of one GET.
             if (resp.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
                     or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
@@ -120,49 +121,91 @@ public static class ContextFetcher
             }
             // json-gold accepts 200 only.
             if (resp.StatusCode != HttpStatusCode.OK) throw new HttpRequestException($"bad response status code: {(int)resp.StatusCode}");
-            var media = resp.Content.Headers.ContentType?.MediaType ?? "";
-            if (alternate != null && !(media == "application/json" || media.EndsWith("+json", StringComparison.Ordinal)))
+
+            // json-gold compares the whole Content-Type value, parameters included.
+            var type = FirstHeader(resp.Content.Headers, "Content-Type");
+            var isJson = Regex.IsMatch(type, @"^application/([0-9A-Za-z_]*\+)?json\z");
+            if (isJson && type != JsonLdType && links.Count(l => l.Rel == "http://www.w3.org/ns/json-ld#context") > 1)
             {
-                current = alternate;
+                throw new InvalidOperationException("multiple context link headers");
+            }
+            if (!isJson && links.FirstOrDefault(l => l.Rel == "alternate") is { Type: JsonLdType } alternate)
+            {
+                current = requested = Resolve(requested, alternate.Target);
                 redirects = 0; // json-gold loads an alternate with a new GET
                 continue;
             }
-            var (raw, size) = ReadCapped(resp.Content.ReadAsStream(cts.Token), cts.Token);
-            return new Cached(JToken.Parse(raw), size);
+            return Decode(ReadCapped(resp.Content.ReadAsStream(cts.Token), cts.Token));
         }
     }
 
-    private static (string, int) ReadCapped(Stream s, CancellationToken ct)
+    private const string JsonLdType = "application/ld+json";
+
+    // At most MaxContextBytes: like json-gold's decoder, only the first JSON value has to fit.
+    private static byte[] ReadCapped(Stream s, CancellationToken ct)
     {
-        using var ms = new MemoryStream();
-        var buf = new byte[16 << 10];
-        int n;
-        while ((n = s.ReadAsync(buf, 0, buf.Length, ct).GetAwaiter().GetResult()) > 0)
+        var buf = new byte[MaxContextBytes];
+        int n, total = 0;
+        while (total < buf.Length && (n = s.ReadAsync(buf, total, buf.Length - total, ct).GetAwaiter().GetResult()) > 0)
         {
-            ms.Write(buf, 0, n);
-            if (ms.Length > MaxContextBytes) throw new InvalidOperationException("context response is too large");
+            total += n;
         }
-        return (Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length), (int)ms.Length);
+        return buf[..total];
     }
 
-    private static readonly Regex LinkRe = new(@"<([^>]*)>([^,<]*)", RegexOptions.Compiled);
-
-    /// <summary>Targets of Link rel=alternate type=application/ld+json headers.</summary>
-    private static IEnumerable<string> AlternateTargets(HttpResponseMessage resp)
+    // Go json.Decoder.Decode: one strict JSON value, whatever follows it ignored. The size is that of the value
+    // written compactly, which is what Go caches and charges to an operation's budget.
+    private static Cached Decode(byte[] body)
     {
-        if (!resp.Headers.TryGetValues("Link", out var values)) yield break;
-        foreach (var m in values.SelectMany(v => LinkRe.Matches(v).Cast<Match>()))
+        var utf8 = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(body)); // invalid UTF-8 becomes U+FFFD, as in Go
+        var reader = new Utf8JsonReader(utf8, new JsonReaderOptions { MaxDepth = 10000 });
+        var depth = 0;
+        do
         {
-            var p = m.Groups[2].Value;
-            if (Regex.IsMatch(p, @"rel\s*=\s*""?alternate""?") && Regex.IsMatch(p, @"type\s*=\s*""?application/ld\+json""?"))
-                yield return m.Groups[1].Value;
+            if (!reader.Read()) throw new InvalidOperationException("context response is not JSON or is too large");
+            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray) depth++;
+            else if (reader.TokenType is JsonTokenType.EndObject or JsonTokenType.EndArray) depth--;
+            else if (reader.TokenType == JsonTokenType.Number && !(reader.TryGetDouble(out var d) && double.IsFinite(d)))
+                throw new InvalidOperationException("context number is out of range");
+        } while (depth > 0);
+        var doc = SdJsonLd.ParseJson(Encoding.UTF8.GetString(utf8, 0, (int)reader.BytesConsumed));
+        return new Cached(doc, Encoding.UTF8.GetByteCount(doc.ToString(Newtonsoft.Json.Formatting.None)) + 1);
+    }
+
+    private static string FirstHeader(HttpHeaders headers, string name)
+    {
+        if (!headers.NonValidated.TryGetValues(name, out var values)) return "";
+        foreach (var value in values) return value;
+        return "";
+    }
+
+    private sealed record Link(string Target, string Rel, string Type);
+
+    /// <summary>json-gold ParseLinkHeader, with its regular expressions.</summary>
+    private static List<Link> ParseLinkHeader(string header)
+    {
+        var links = new List<Link>();
+        foreach (Match entry in Regex.Matches(header, @"(?:<[^>]*?>|""[^""]*?""|[^,])+"))
+        {
+            var match = Regex.Match(entry.Value, @"\s*<([^>]*?)>\s*(?:;\s*(.*))?");
+            if (!match.Success) continue;
+            var parameters = new Dictionary<string, string> { ["target"] = match.Groups[1].Value };
+            foreach (Match p in Regex.Matches(match.Groups[2].Value, @"(.*?)=(?:(?:""([^""]*?)"")|([^""]*?))\s*(?:(?:;\s*)|$)"))
+            {
+                parameters[p.Groups[1].Value] = p.Groups[2].Value.Length > 0 ? p.Groups[2].Value : p.Groups[3].Value;
+            }
+            links.Add(new Link(parameters["target"], parameters.GetValueOrDefault("rel", ""), parameters.GetValueOrDefault("type", "")));
         }
+        return links;
     }
 
     /// <summary>Resolves target against base; refuses an unparsable or non-http result.</summary>
     private static Uri Resolve(Uri baseUri, string target)
     {
-        if (!Uri.TryCreate(baseUri, target, out var u) || !IsHttp(u)) throw new ContextSchemeException();
+        // What Go's url.Parse refuses and Uri takes: controls, a leading colon, a bad escape outside the query.
+        if (target.StartsWith(':') || target.Any(c => c < ' ' || c == '\x7f')
+            || Regex.IsMatch(Regex.Replace(target, @"\?[^#]*", ""), "%(?![0-9A-Fa-f]{2})")
+            || !Uri.TryCreate(baseUri, target, out var u) || !IsHttp(u)) throw new ContextSchemeException();
         return u;
     }
 
@@ -177,12 +220,16 @@ public static class ContextFetcher
         {
             UseProxy = false,
             AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.GZip, // Go's transport asks for gzip and undoes it
             ConnectTimeout = TimeSpan.FromSeconds(5),
             MaxResponseHeadersLength = 64,
             PooledConnectionIdleTimeout = TimeSpan.FromSeconds(90),
             ConnectCallback = async (ctx, ct) =>
             {
-                var addrs = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct).ConfigureAwait(false);
+                // A literal is judged as written: Dns refuses 0.0.0.0 with its own error.
+                var addrs = IPAddress.TryParse(ctx.DnsEndPoint.Host, out var literal)
+                    ? [literal]
+                    : await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct).ConfigureAwait(false);
                 var pub = addrs.Where(allowed ?? ResolverGuard.IsPublicAddress).ToArray();
                 if (pub.Length == 0) throw new ContextAddressException();
                 Exception? last = null;
@@ -293,9 +340,9 @@ public sealed class ContextBudget
     /// Runs a JSON-LD operation so only clean errors escape: this SDK's refusals pass through (found on the chain if they
     /// were wrapped), anything else it throws becomes an InvalidOperationException.
     /// </summary>
-    public static T Guard<T>(string op, Func<T> f)
+    public static T Guard<T>(string op, Func<T> f, JToken? input = null)
     {
-        try { return f(); }
+        try { return input != null && IsDeep(input) ? OnDeepStack(f) : f(); }
         catch (JsonLdLimitException) { throw; }
         // ArgumentException included: callers check their own arguments before, so here it is hostile input.
         catch (Exception e) when (e is not OperationCanceledException)
@@ -304,5 +351,34 @@ public sealed class ContextBudget
                 if (x is JsonLdLimitException limit) throw limit;
             throw new InvalidOperationException($"{op}: {e.Message}", e);
         }
+    }
+
+    // The walks over a document take some 10 KB of stack for each object level.
+    private static bool IsDeep(JToken input)
+    {
+        var pending = new Stack<(JToken, int)>();
+        pending.Push((input, 0));
+        while (pending.TryPop(out var next))
+        {
+            var (token, depth) = next;
+            if (depth > 48) return true; // 24 objects, counting each property as a level
+            foreach (var child in token.Children()) pending.Push((child, depth + 1));
+        }
+        return false;
+    }
+
+    private static T OnDeepStack<T>(Func<T> f)
+    {
+        T result = default!;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { result = f(); }
+            catch (Exception e) { failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e); }
+        }, maxStackSize: 16 << 20);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+        return result;
     }
 }

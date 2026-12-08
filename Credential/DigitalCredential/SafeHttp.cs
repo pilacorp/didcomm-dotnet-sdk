@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
+using Pila.CredentialSdk.DidComm.Credential.Jose;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DigitalCredential;
 
@@ -19,18 +21,26 @@ public enum FetchError
     Failed,
 }
 
-/// <summary>A failed retrieval. The message never holds the URL, its userinfo or its query.</summary>
+/// <summary>
+/// A failed retrieval. The message is Go's (internal/safehttp) and never holds the URL, its userinfo or its query.
+/// </summary>
 public sealed class FetchException : Exception
 {
     public FetchError Kind { get; }
     public int? StatusCode { get; }
 
     public FetchException(FetchError kind, string message, int? statusCode = null, Exception? inner = null)
-        : base("fetch: " + message, inner)
+        : base(message, inner)
     {
         Kind = kind;
         StatusCode = statusCode;
     }
+
+    /// <summary>The same failure, naming the retrieval, as Go wraps it.</summary>
+    internal FetchException Wrap(string prefix, string suffix = "") => new(Kind, prefix + Message + suffix, StatusCode, InnerException);
+
+    /// <summary>A redirect refused under <see cref="RedirectPolicy"/> (Go ErrNotFollowed).</summary>
+    internal bool NotFollowed => Message == "safehttp: Get: redirect refused";
 }
 
 internal sealed record FetchLimits(long MaxBytes)
@@ -41,6 +51,7 @@ internal sealed record FetchLimits(long MaxBytes)
     /// <summary>Judges each redirect against the first URL requested.</summary>
     public Func<Url, Url, bool>? Follow { get; init; }
     public bool AnyContentType { get; init; }
+    public string Schemes => AllowHttp ? "http or https" : "https";
 
     public bool Allows(Url? u) => u != null && (u.IsHttps || (AllowHttp && u.Scheme == "http" && u.Host != "" && !u.HasUserInfo));
 }
@@ -68,30 +79,56 @@ internal static class SafeHttp
         ConnectCallback = ConnectAsync,
     });
 
+    // Throws the text of Go's *net.OpError for the first address that fails, as its dialer does.
     private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
     {
-        var host = context.DnsEndPoint.Host;
-        // A literal is not looked up: Dns refuses 0.0.0.0 and :: before they could be judged.
-        var addresses = IPAddress.TryParse(host, out var literal)
-            ? [literal]
-            : await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
-        Exception last = new FetchException(FetchError.AddressBlocked, "blocked address");
-        foreach (var address in addresses.Where(ResolverGuard.IsPublicAddress))
+        var (host, port) = (context.DnsEndPoint.Host, context.DnsEndPoint.Port);
+        IPAddress[] addresses;
+        try
         {
+            // A literal is not looked up: Dns refuses 0.0.0.0 and :: before they could be judged.
+            addresses = IPAddress.TryParse(host, out var literal)
+                ? [literal]
+                : await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            throw new FetchException(FetchError.Failed, $"dial tcp: lookup {host}: no such host", inner: e);
+        }
+        FetchException? first = null;
+        foreach (var address in addresses)
+        {
+            var end = new IPEndPoint(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address, port);
+            if (!ResolverGuard.IsPublicAddress(address))
+            {
+                first ??= new FetchException(FetchError.AddressBlocked, $"dial tcp {end}: safehttp: blocked address: {end}");
+                continue;
+            }
             var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try
             {
-                await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), cancellationToken).ConfigureAwait(false);
+                await socket.ConnectAsync(new IPEndPoint(address, port), cancellationToken).ConfigureAwait(false);
                 return new NetworkStream(socket, ownsSocket: true);
             }
             catch (Exception e)
             {
                 socket.Dispose();
-                last = e;
+                if (e is OperationCanceledException) throw;
+                first ??= new FetchException(FetchError.Failed, e is SocketException failed ? $"dial tcp {end}: {Reason(failed)}" : e.Message, inner: e);
             }
         }
-        throw last;
+        throw first ?? new FetchException(FetchError.Failed, $"dial tcp: lookup {host}: no such host");
     }
+
+    private static string Reason(SocketException e) => e.SocketErrorCode switch
+    {
+        SocketError.ConnectionRefused => "connect: connection refused",
+        SocketError.ConnectionReset => "connect: connection reset by peer",
+        SocketError.NetworkUnreachable => "connect: network is unreachable",
+        SocketError.HostUnreachable => "connect: no route to host",
+        SocketError.TimedOut => "i/o timeout",
+        _ => e.Message,
+    };
 
     /// <summary>
     /// GET with every hop checked before it is sent, one timeout for the whole fetch and a size cap. Fresh is how
@@ -102,7 +139,7 @@ internal static class SafeHttp
     {
         var start = Url.Parse(url);
         if (!limits.Allows(start) || !Uri.TryCreate(url, UriKind.Absolute, out var current) || !SameHost(start!.Host, current))
-            throw new FetchException(FetchError.Failed, $"URL is not {(limits.AllowHttp ? "http or https" : "https")} with a host and no userinfo");
+            throw new FetchException(FetchError.Failed, $"safehttp: URL is not {limits.Schemes} with a host and no userinfo");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(limits.Timeout);
@@ -119,7 +156,7 @@ internal static class SafeHttp
                 step = "";
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                 if (response.RequestMessage?.RequestUri is { } sent && sent != current)
-                    throw new FetchException(FetchError.RedirectNotAllowed, "the HttpClient followed a redirect itself; set AllowAutoRedirect to false");
+                    throw new FetchException(FetchError.RedirectNotAllowed, Get + "the HttpClient followed a redirect itself; set AllowAutoRedirect to false");
                 var freshness = Freshness(response);
                 if (freshness < fresh) fresh = freshness;
 
@@ -129,15 +166,15 @@ internal static class SafeHttp
                 {
                     var next = Redirect(current, location[0], limits);
                     if (limits.Follow != null && !limits.Follow(start!, next.Parts))
-                        throw new FetchException(FetchError.RedirectNotAllowed, "redirect refused");
+                        throw new FetchException(FetchError.RedirectNotAllowed, Get + "redirect refused");
                     if (++redirects > limits.MaxRedirects)
-                        throw new FetchException(FetchError.TooManyRedirects, $"more than {limits.MaxRedirects} redirects");
-                    current = AsWritten(next.Uri, Resolve(current.PathAndQuery, location[0]));
+                        throw new FetchException(FetchError.TooManyRedirects, Get + $"more than {limits.MaxRedirects} redirects");
+                    current = next.Uri;
                     continue;
                 }
-                if (status is < 200 or > 299) throw new FetchException(FetchError.Status, $"status {status}", status);
+                if (status is < 200 or > 299) throw new FetchException(FetchError.Status, $"safehttp: status {status}", status);
                 if (!limits.AnyContentType && !IsOneOf(response, mediaTypes))
-                    throw new FetchException(FetchError.ContentTypeNotAccepted, "content type is not " + string.Join(" or ", mediaTypes));
+                    throw new FetchException(FetchError.ContentTypeNotAccepted, "safehttp: content type is not " + string.Join(" or ", mediaTypes));
 
                 step = "reading body";
                 await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
@@ -148,7 +185,7 @@ internal static class SafeHttp
                 {
                     body.Write(buffer, 0, n);
                     // Never truncated.
-                    if (body.Length > limits.MaxBytes) throw new FetchException(FetchError.BodyTooLarge, $"body over {limits.MaxBytes} bytes");
+                    if (body.Length > limits.MaxBytes) throw new FetchException(FetchError.BodyTooLarge, $"safehttp: body over {limits.MaxBytes} bytes");
                 }
                 return (body.ToArray(), fresh);
             }
@@ -159,29 +196,44 @@ internal static class SafeHttp
         }
         catch (Exception e) when (!cancellationToken.IsCancellationRequested)
         {
-            if (Errors.Find<FetchException>(e) is { } refused) throw new FetchException(refused.Kind, "blocked address", inner: e);
-            var text = timeout.IsCancellationRequested ? "timed out"
-                : Errors.Find<SocketException>(e) is { } socket ? Quote(socket.Message)
-                : "request failed";
-            throw new FetchException(FetchError.Failed, step == "" ? text : step + ": " + text, inner: e);
+            var (kind, text) = e switch
+            {
+                _ when timeout.IsCancellationRequested || e is OperationCanceledException => (FetchError.Failed, "context deadline exceeded"),
+                _ when Errors.Find<FetchException>(e) is { } dial => (dial.Kind, Quote(dial.Message)),
+                _ when Errors.Find<SocketException>(e) is { } socket => (FetchError.Failed, Quote(NetworkText(socket, current))),
+                _ => (FetchError.Failed, ""),
+            };
+            // Go's fixed texts name the step; its others are prefixed by it.
+            if (text == "") text = step == "" ? "request failed" : step + " failed";
+            else if (step != "") text = step + ": " + text;
+            throw new FetchException(kind, Get + text, inner: e);
         }
     }
 
-    // Network text can name a host of untrusted length and script.
-    private static string Quote(string text) =>
-        System.Text.Json.JsonSerializer.Serialize(text.Length > 200 ? text[..200] : text);
+    private const string Get = "safehttp: Get: ";
+
+    // The *net.OpError of a caller's client, as far as its SocketException tells it.
+    private static string NetworkText(SocketException e, Uri uri) => e.SocketErrorCode switch
+    {
+        SocketError.HostNotFound or SocketError.NoData => $"dial tcp: lookup {uri.IdnHost}: no such host",
+        SocketError.ConnectionRefused => $"dial tcp {uri.Host}:{uri.Port}: {Reason(e)}",
+        _ => e.Message,
+    };
+
+    // Network text can name a host of untrusted length and script: Go's %.200q.
+    private static string Quote(string text) => JoseException.GoQuote(string.Concat(text.EnumerateRunes().Take(200)));
 
     private static (Uri Uri, Url Parts) Redirect(Uri current, string location, FetchLimits limits)
     {
+        // Parsed as Go parses it (System.Uri turns a backslash into a separator and reads "https:x" as relative).
         // System.Uri drops an empty userinfo, so the Location itself is looked at too.
         var raw = location.StartsWith("//", StringComparison.Ordinal) ? Url.Parse(current.Scheme + ":" + location) : Url.Parse(location);
-        if (!Url.EscapesWellFormed(location.Split('?')[0]))
-            throw new FetchException(FetchError.Failed, "failed to parse the Location header");
-        // A Location with a scheme is absolute even without "//" (RFC 3986 §5.2); System.Uri reads "https:x" as relative.
-        if (raw?.Host != "" && Uri.TryCreate(current, location, out var next) && next.UserInfo == "" && raw?.HasUserInfo != true
-            && Url.Parse(next.AbsoluteUri) is { } parts && limits.Allows(parts))
+        if (!Url.EscapesWellFormed(location.Split('?')[0]) || (GoHttp.Resolve(current, location) is null && raw == null))
+            throw new FetchException(FetchError.Failed, Get + "request failed");
+        if (GoHttp.Resolve(current, location) is { } next && next.UserInfo == "" && raw?.HasUserInfo != true
+            && Url.Parse(next.OriginalString) is { } parts && limits.Allows(parts))
             return (next, parts);
-        throw new FetchException(FetchError.RedirectTargetNotAllowed, "redirect to a URL that is not allowed");
+        throw new FetchException(FetchError.RedirectTargetNotAllowed, $"{Get}redirect to a URL that is not {limits.Schemes} with a host and no userinfo");
     }
 
     // Go sends the path and query as written; System.Uri would decode %41 and drop dot segments. A text with characters
@@ -199,30 +251,6 @@ internal static class SafeHttp
         var start = url.IndexOf("//", StringComparison.Ordinal) + 2;
         var at = url.IndexOfAny(['/', '?'], start);
         return at < 0 ? "/" : url[at] == '?' ? "/" + url[at..] : url[at..];
-    }
-
-    // Go url.ResolveReference on the path and query: dot segments go (RFC 3986 §5.2.4), percent-encoding stays.
-    private static string Resolve(string current, string location)
-    {
-        var from = current.Split('?', 2);
-        var reference = location.Split('#')[0];
-        var absolute = reference.StartsWith("//", StringComparison.Ordinal) || Url.Parse(reference) != null;
-        if (absolute) reference = PathAndQuery(reference);
-        var to = reference.Split('?', 2);
-        if (!absolute && to[0] == "") return from[0] + (to.Length > 1 ? "?" + to[1] : from.Length > 1 ? "?" + from[1] : "");
-        var path = to[0].StartsWith('/') ? to[0] : from[0][..(from[0].LastIndexOf('/') + 1)] + to[0];
-        var kept = new List<string>();
-        var segments = path.Split('/');
-        foreach (var segment in segments.Skip(1))
-        {
-            if (segment == "..")
-            {
-                if (kept.Count > 0) kept.RemoveAt(kept.Count - 1);
-            }
-            else if (segment != ".") kept.Add(segment);
-        }
-        if (segments[^1] is "." or "..") kept.Add("");
-        return "/" + string.Join("/", kept) + (to.Length > 1 ? "?" + to[1] : "");
     }
 
     // The checks are made on the host as written; the request must go to that host.

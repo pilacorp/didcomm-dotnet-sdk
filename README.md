@@ -99,9 +99,27 @@ JWE: {
 Decrypted: {"type":"VerifiablePresentation"}
 ```
 
+## Bảo mật: mặc định giống Go SDK
+
+SDK hành xử như `go-credential-sdk`, nên mặc định **không** chặn một số thứ. URL của status list và schema nằm trong
+credential, vì vậy khi xác minh credential từ bên ngoài, hãy bật các tùy chọn chặt:
+
+```csharp
+var strictStatus = new StatusListClient(allowPrivateHosts: false) { RequireData = true, MaxResponseBytes = 1 << 20 };
+credential.Verify(
+    CredentialOpts.WithResolver(new VerificationMethodResolver(didServiceUrl, allowPrivateHosts: false)),
+    CredentialOpts.WithStatusListClient(strictStatus),
+    CredentialOpts.WithSchemaLoader(id => trustedSchemas[id]));
+```
+
+- `allowPrivateHosts: false`: không gọi địa chỉ nội bộ / loopback.
+- `RequireData = true`: phản hồi status list thiếu `data` là lỗi (mặc định coi là chưa bị thu hồi).
+- `WithSchemaLoader`: không đọc file hay URL tùy ý do credential chỉ định.
+- `Ecdh.GetFromKeys(..., refuseZeroKey: true)`: từ chối private key cho ra shared secret toàn số 0.
+
 ## Ví dụ xử lý Verifiable Credential
 
-Đoạn mã dưới đây minh họa: parse VC dạng JSON, parse VC dạng JWT, và tạo VC JSON/JWT rồi ký bằng khóa riêng. (Schema validation hiện **chưa được triển khai**; bật `WithSchemaValidation` sẽ trả lỗi `NotImplementedException`.)
+Đoạn mã dưới đây minh họa: parse VC dạng JSON, parse VC dạng JWT, và tạo VC JSON/JWT rồi ký bằng khóa riêng. (Bật kiểm tra schema bằng `CredentialOpts.WithSchemaValidation()`. Mặc định schema được tải theo `credentialSchema.id` (URL hoặc `file://`), giống Go SDK; dùng `WithSchemaLoader` nếu credential đến từ bên ngoài.)
 
 ```csharp
 using System.Text;

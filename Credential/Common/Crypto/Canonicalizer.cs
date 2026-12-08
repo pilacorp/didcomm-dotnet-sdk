@@ -6,6 +6,7 @@ using Newtonsoft.Json.Linq;
 using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 using Pila.CredentialSdk.DidComm.Credential.Common.Processor;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 
@@ -33,7 +34,7 @@ public static class Canonicalizer
 
         // Go processor.Canonicalize: SafeMode (an undefined term fails instead of going unsigned), a dropped
         // @type/@id is refused, json-gold number literals, and an empty dataset is refused.
-        var json = JsonSerializer.Serialize(CredentialHelper.StandardizeToJsonLd(documentWithoutProof));
+        var json = JsonSerializer.Serialize(CredentialHelper.StandardizeToJsonLd(documentWithoutProof), GoShape.Deep);
         return SdJsonLd.Canonicalize(SdJsonLd.ParseJson(json));
     }
 
@@ -46,14 +47,14 @@ public static class Canonicalizer
     public static byte[] CanonicalizeDocument(Dictionary<string, object?> document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        var json = JsonSerializer.Serialize(CredentialHelper.StandardizeToJsonLd(document, legacyStringScalars: true));
+        var json = JsonSerializer.Serialize(CredentialHelper.StandardizeToJsonLd(document, legacyStringScalars: true), GoShape.Deep);
+        var parsed = SdJsonLd.ParseJson(json);
         return ContextBudget.Guard("failed to normalize document", () =>
         {
-            var parsed = SdJsonLd.ParseJson(json);
             var expanded = JsonLdExpander.Expand(parsed, ContextBudget.NewContext(parsed, safeMode: false));
             var quads = JsonLdToRdf.Convert(expanded, strict: false);
             return Encoding.UTF8.GetBytes(string.Concat(BlankNodeWork.Normalize(quads).Lines));
-        });
+        }, parsed);
     }
 
     /// <summary>

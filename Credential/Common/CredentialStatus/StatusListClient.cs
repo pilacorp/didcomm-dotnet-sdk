@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Pila.CredentialSdk.DidComm.Credential.Common.Compression;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.DigitalCredential;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
@@ -67,26 +68,50 @@ public sealed class StatusListCredentialSubject
 /// <summary>
 /// Client for BitstringStatusList revocation/suspension checks, mirroring the Go
 /// credentialstatus package. The HTTP fetch is injectable so tests run fully
-/// offline; the default fetch goes through <see cref="ResolverGuard"/> (scheme
-/// allow-list + loopback/link-local/private/metadata block) with a disabled
-/// redirect, a request timeout and a response-size cap.
+/// offline; the default fetch is Go's: any http(s) host, redirects followed, a
+/// 10 s timeout, plus a response-size cap.
 /// </summary>
 public sealed class StatusListClient
 {
-    private const int MaxResponseBytes = 16 << 20; // 16 MiB, matches StatusList.MaxListBytes.
-
-    private static readonly JsonSerializerOptions ParseOptions = new() { PropertyNameCaseInsensitive = true };
+    // Go's StatusListCredentialResponse.
+    private static readonly GoShape ResponseShape = GoShape.Struct(("data", GoShape.Struct(
+        ("@context", GoShape.List(GoShape.String)),
+        ("credentialSubject", GoShape.Struct(
+            ("encodedList", GoShape.String), ("id", GoShape.String), ("statusPurpose", GoShape.String), ("type", GoShape.String))),
+        ("id", GoShape.String), ("issuer", GoShape.String), ("proof", GoShape.Map), ("type", GoShape.List(GoShape.String)),
+        ("validFrom", GoShape.String), ("validUntil", GoShape.String))));
 
     // url -> raw JSON body. Injected fetchers bypass the network and the guard entirely.
     private readonly Func<string, string> _fetch;
 
-    private static readonly HttpClient SharedHttpClient = CreateHttpClient();
+    /// <summary>Largest response body read. Go has no limit.</summary>
+    public int MaxResponseBytes { get; init; } = ResolverGuard.DefaultMaxBytes;
 
-    /// <summary>Default client: real HTTP fetch through the SSRF guard.</summary>
-    /// <param name="httpClient">Replaces the default transport (10 s timeout, no redirects); null keeps it.</param>
-    public StatusListClient(bool allowPrivateHosts = false, HttpClient? httpClient = null)
+    /// <summary>Largest inflated status list <see cref="FetchAndCheckRevocation"/> reads. Go has no limit.</summary>
+    public int MaxListBytes { get; init; } = ResolverGuard.DefaultMaxBytes;
+
+    /// <summary>
+    /// Refuses a response without a "data" object. Off by default: Go reads such a response ("{}", "null") as an
+    /// empty list and reports the credential not revoked.
+    /// </summary>
+    public bool RequireData { get; init; }
+
+    /// <summary>Default client: real HTTP fetch.</summary>
+    /// <param name="allowPrivateHosts">
+    /// True (the default, as Go's client) reaches any host, loopback and private ones included, and follows redirects.
+    /// The URL comes from the credential being verified, so pass false for untrusted credentials: only public
+    /// addresses are accepted, for the first request and every redirect. Hand the client to
+    /// <c>CredentialOpts.WithStatusListClient</c>.
+    /// </param>
+    /// <param name="httpClient">
+    /// Replaces the default transport (10 s timeout, redirects followed); null keeps it. A client given here keeps
+    /// its own redirect policy.
+    /// </param>
+    public StatusListClient(bool allowPrivateHosts = true, HttpClient? httpClient = null)
     {
-        _fetch = url => HttpGet(httpClient ?? SharedHttpClient, url, allowPrivateHosts);
+        var client = httpClient ?? GoHttp.DefaultClient;
+        _fetch = url => ResolverGuard.GetStringAsync(client, url, allowPrivateHosts, httpClient == null,
+            MaxResponseBytes, "status list credential").GetAwaiter().GetResult();
     }
 
     /// <summary>Offline client: the injected fetcher is used instead of the network.</summary>
@@ -95,7 +120,10 @@ public sealed class StatusListClient
         _fetch = fetch ?? throw new ArgumentNullException(nameof(fetch));
     }
 
-    /// <summary>Fetches and parses the status list credential at the given URL.</summary>
+    /// <summary>
+    /// Fetches and parses the status list credential at the given URL, as Go: a response without "data", or with a
+    /// null one, parses to an empty credential, whose empty statusPurpose means not revoked.
+    /// </summary>
     public StatusListCredentialResponse FetchStatusListCredential(string url)
     {
         if (string.IsNullOrEmpty(url))
@@ -104,16 +132,26 @@ public sealed class StatusListClient
         }
 
         var body = _fetch(url);
+        var data = ResponseShape.Decode(body)?["data"]?.Deserialize<StatusListCredential>(GoShape.Deep) ?? new();
 
-        using var doc = JsonDocument.Parse(body);
-        if (!doc.RootElement.TryGetProperty("data", out var dataEl))
+        var dataRaw = "{}";
+        var hasData = false;
+        using var doc = GoShape.Parse(body);
+        if (doc.RootElement.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var member in doc.RootElement.EnumerateObject())
+            {
+                if (member.Name.Equals("data", StringComparison.OrdinalIgnoreCase) && member.Value.ValueKind == JsonValueKind.Object)
+                {
+                    dataRaw = member.Value.GetRawText();
+                    hasData = true;
+                }
+            }
+        }
+        if (RequireData && !hasData)
         {
             throw new InvalidOperationException("status list response missing 'data'");
         }
-
-        var dataRaw = dataEl.GetRawText();
-        var data = JsonSerializer.Deserialize<StatusListCredential>(dataRaw, ParseOptions)
-                   ?? throw new InvalidOperationException("failed to parse status list credential");
 
         return new StatusListCredentialResponse { Data = data, DataRawJson = dataRaw };
     }
@@ -137,9 +175,20 @@ public sealed class StatusListClient
             // Verify the status list credential's own DataIntegrity proof before trusting it.
             var cred = JsonCredential.ParseJsonCredential(Encoding.UTF8.GetBytes(resp.DataRawJson));
             cred.Verify(CredentialOpts.WithResolver(resolver), CredentialOpts.WithOffline());
+
+            // Repeated members merge as in Go: the bits checked must be the ones that were verified.
+            using var signed = GoShape.Parse(resp.DataRawJson);
+            string Verified(string name) =>
+                signed.RootElement.TryGetProperty("credentialSubject", out var subject) && subject.ValueKind == JsonValueKind.Object
+                && subject.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
+            if (Verified("encodedList") != resp.Data.CredentialSubject.EncodedList
+                || Verified("statusPurpose") != resp.Data.CredentialSubject.StatusPurpose)
+            {
+                throw new InvalidOperationException("status list response is ambiguous: the verified credential differs from the one read");
+            }
         }
 
-        return IsRevoked(position, resp.Data.CredentialSubject, expectedPurpose);
+        return IsRevoked(position, resp.Data.CredentialSubject, expectedPurpose, MaxListBytes);
     }
 
     /// <summary>
@@ -147,7 +196,8 @@ public sealed class StatusListClient
     /// <paramref name="expectedPurpose"/> this is Go's IsRevoked: a list whose statusPurpose is not "revocation"
     /// is not decoded and reports false. With it, the list's purpose must equal it, else an error is raised.
     /// </summary>
-    public static bool IsRevoked(int position, StatusListCredentialSubject subject, string? expectedPurpose = null)
+    public static bool IsRevoked(int position, StatusListCredentialSubject subject, string? expectedPurpose = null,
+        int maxListBytes = ResolverGuard.DefaultMaxBytes)
     {
         if (string.IsNullOrEmpty(expectedPurpose))
         {
@@ -162,7 +212,7 @@ public sealed class StatusListClient
                 $"status purpose mismatch: credential expects '{expectedPurpose}', list is '{subject.StatusPurpose}'");
         }
 
-        var bytes = DecodeList(subject.EncodedList);
+        var bytes = DecodeList(subject.EncodedList, maxListBytes);
         if (position < 0 || position >= bytes.Length * 8L)
         {
             throw new InvalidOperationException(
@@ -174,12 +224,12 @@ public sealed class StatusListClient
     /// <summary>gzip + base64url (no padding), mirroring Go's util.CompressToBase64URL.</summary>
     public static string EncodeList(byte[] raw) => Gzip.CompressToBase64Url(raw);
 
-    /// <summary>base64url (no padding) + gzip inflate, capped at <see cref="MaxResponseBytes"/>.</summary>
-    public static byte[] DecodeList(string encoded)
+    /// <summary>base64url (no padding) + gzip inflate, refused past <paramref name="maxBytes"/>.</summary>
+    public static byte[] DecodeList(string encoded, int maxBytes = ResolverGuard.DefaultMaxBytes)
     {
         try
         {
-            return Gzip.DecompressFromBase64Url(encoded ?? "", MaxResponseBytes);
+            return Gzip.DecompressFromBase64Url(encoded ?? "", maxBytes);
         }
         catch (Exception e) when (e is FormatException or InvalidDataException)
         {
@@ -205,49 +255,5 @@ public sealed class StatusListClient
             output.Write(buffer, 0, read);
         }
         return output.ToArray();
-    }
-
-    private static HttpClient CreateHttpClient()
-    {
-        // Disable auto-redirects so the response cannot bounce onto an internal host.
-        var handler = new HttpClientHandler { AllowAutoRedirect = false };
-        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-    }
-
-    private static string HttpGet(HttpClient client, string url, bool allowPrivateHosts)
-    {
-        ResolverGuard.ValidateUrl(url, allowPrivateHosts);
-
-        // HttpClient.Timeout stops at the headers under ResponseHeadersRead; one
-        // deadline covers the body too, like Go http.Client{Timeout: 10s}.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var response = client
-            .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token)
-            .GetAwaiter().GetResult();
-        if (response.StatusCode != System.Net.HttpStatusCode.OK)
-        {
-            throw new HttpRequestException(
-                $"status list credential API returned non-200 status: {(int)response.StatusCode}");
-        }
-        if (response.Content.Headers.ContentLength is long len && len > MaxResponseBytes)
-        {
-            throw new InvalidOperationException($"status list response too large: {len} bytes");
-        }
-
-        using var stream = response.Content.ReadAsStreamAsync(cts.Token).GetAwaiter().GetResult();
-        var buffer = new byte[MaxResponseBytes + 1];
-        var totalRead = 0;
-        int n;
-        while (totalRead < buffer.Length
-               && (n = stream.ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), cts.Token)
-                   .AsTask().GetAwaiter().GetResult()) > 0)
-        {
-            totalRead += n;
-        }
-        if (totalRead > MaxResponseBytes)
-        {
-            throw new InvalidOperationException("status list response exceeds size cap");
-        }
-        return Encoding.UTF8.GetString(buffer, 0, totalRead);
     }
 }

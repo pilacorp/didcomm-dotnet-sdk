@@ -6,7 +6,7 @@ using Org.BouncyCastle.Math;
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 
 /// <summary>
-/// Verifies raw ECDSA (r||s) over a pre-hashed 32-byte digest (P-256 or secp256k1).
+/// Verifies raw ECDSA (r||s) over a pre-hashed digest (P-256 or secp256k1).
 /// </summary>
 public static class EcdsaRawVerifier
 {
@@ -19,7 +19,9 @@ public static class EcdsaRawVerifier
         {
             signature = signature[..64];
         }
-        if (digest32.Length != 32 || signature.Length != 64)
+        // Go's ecdsa.Verify takes a digest of any length (its leftmost 32 bytes count). An empty one is refused: Go
+        // panics on it for secp256k1.
+        if (digest32.Length == 0 || signature.Length != 64)
         {
             return false;
         }

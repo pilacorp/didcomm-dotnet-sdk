@@ -1,73 +1,67 @@
 # Go credential-sdk parity (.NET)
 
-Reference: `go-credential-sdk` **v1.14.1** and its parity documents. Per-case results are in [`parity/`](parity/),
-one line per case ID. Check a review item against those tables before reopening it.
+Reference: `go-credential-sdk` **v1.14.1** and its parity documents. The owner's rule (2026-12-08): behave like the
+Go SDK in every case. Per-case results are in [`parity/`](parity/), one line per case ID.
 
 | # | Module | Same | Differs | Unverified | N/A |
 |---|--------|-----:|--------:|-----------:|----:|
-| 1 | Verifiable Credentials | 258 | 0 | 2 | 4 |
-| 2 | Verifiable Presentations | 180 | 1 | 1 | 0 |
-| 3 | Common support | 205 | 0 | 0 | 4 |
-| 4 | Proofs and canonicalization | 272 | 7 | 0 | 2 |
-| 5 | jose | 185 | 0 | 7 | 0 |
-| 6 | digitalcredential (SD-JWT VC) | 330 | 0 | 17 | 3 |
+| 1 | Verifiable Credentials | 260 | 0 | 0 | 4 |
+| 2 | Verifiable Presentations | 182 | 0 | 0 | 0 |
+| 3 | Common support | 209 | 0 | 0 | 0 |
+| 4 | Proofs and canonicalization | 279 | 1 | 0 | 1 |
+| 5 | jose | 192 | 0 | 0 | 0 |
+| 6 | digitalcredential (SD-JWT VC) | 347 | 0 | 0 | 3 |
 | 7 | DID v1 | 34 | 0 | 0 | 2 |
-| 8 | DID v2 | 191 | 1 | 0 | 0 |
-| 9 | DIDComm | 21 | 1 | 0 | 0 |
+| 8 | DID v2 | 192 | 0 | 0 | 0 |
+| 9 | DIDComm | 22 | 0 | 0 | 0 |
 | 10 | On-chain VC verification | 55 | 0 | 0 | 1 |
 | 11 | VC batch anchoring | 39 | 0 | 0 | 0 |
-| | **Total** | **1770** | **10** | **27** | **16** |
+| | **Total** | **1811** | **1** | **0** | **11** |
 
-## How far "same" can be trusted
+The one difference is **DI-105**: `JwtProof2020` binds the token to the document. Go does not, and the reference says
+not to copy that.
 
-A second pass fed the same inputs to Go and .NET. It compared 385 of 394 behaviour cases in modules 1-2, most of
-modules 5-6 and 285 of 287 in modules 7-11. In modules 3 and 4 it compared 146 of 209 and 172 of 281 IDs; the rest
-of those two rest only on .NET tests written while porting. That pass found real divergences behind earlier "same"
-marks, so treat an uncompared row as likely rather than proven. RPC code ran against local stubs and anvil, never a
-live node.
+**DI-148/149/152/156/160 and D2-084** follow current Go `main` (#190, #184), which is newer than the v1.14.1 text.
 
-## Differs
+"Same" was established mostly by running identical inputs through both SDKs; some rows (timing, API shape, a few
+helpers) rest on equivalent tests. RPC code ran against local stubs and anvil, never a live node.
 
-Waiting for an owner decision: matching the reference exactly would bring back a known weakness.
+## Defaults that are as permissive as Go's
 
-| ID | The reference expects | .NET does |
-|----|------------------------|-----------|
-| DI-148, 149, 152, 156, 160 | A JSON pointer without a leading `/` can select the whole document | Refuses it (Go #190, newer than v1.14.1) |
-| D2-084 | A soft-revoked key cannot be raised to `keyCompromise` | Allows it (Go #184) |
-| DI-231 | A schema reference from the credential may read a local file | http(s) only, non-public addresses refused |
-| DI-105 | JwtProof2020 does not compare the token with the document | Binds them (the reference says not to copy this) |
-| DM-005 | A private key reducing to zero gives an all-zero shared secret | Errors |
-| VP-155 | The default DID resolver reaches private and loopback hosts | Refuses them (required by a PR #6 security review) |
+Verifying a credential from an outside party? Turn these on (see README).
 
-Related rows left unverified for the same reason: VC-033, VC-049, VP-010 (the default resolver cannot reach a local
-test stub).
+| Default | Effect | Strict option |
+|---|---|---|
+| DID resolver and status client reach private hosts and follow redirects | The status list URL comes from the credential (SSRF) | `allowPrivateHosts: false` |
+| A schema is loaded by `credentialSchema.id`, `file://` included | A credential can make the SDK read a local file | `WithSchemaLoader` |
+| A status response without `data` means "not revoked" | Fails open | `StatusListClient.RequireData` |
+| ECDH accepts a private key that reduces to zero | The shared secret is all zeros | `refuseZeroKey: true` |
 
-## Unverified
+## Never copied from Go: it would let forged or altered data verify
 
-Mostly cache budgets, timing, concurrency, cancellation and error texts, which a differential run cannot easily
-exercise (see the JO- and DC- rows).
+- JSON-LD `issuer` and `holder` must have signed (Go checks neither). This also refuses W3C vectors whose issuer is an
+  `https` URL signed by a `did:key`.
+- Terms that RDF conversion would drop (`_:x` in `@context`), `@json` arrays and data inside failing `@set`/`@list`.
+- A huge `iat` does not get past key revocation.
 
-## Stricter than Go inside "same" rows
+## Remaining edge differences inside "same" rows
 
-- JWT, SD-JWT and JWK base64url refuse CR/LF and non-zero trailing bits.
-- The issuer must have signed at least one proof of a JSON-LD credential, and the holder one of a presentation
-  (Go checks neither). This refuses W3C vectors whose issuer is an `https` URL signed by a `did:key`.
-- A status response without `data` is an error, not "not revoked".
-- A few inputs are refused: JSON nested deeper than 64 in some paths, lone surrogates, a schema with `"allOf": []`.
+- JSON-LD documents deeper than 256 levels are refused (Go: 10000). Where Go has no size limit, .NET stops at 256 MiB
+  for DID documents and status lists; schemas at 16 MiB and 10 s.
+- A `$ref` inside a schema from a custom loader reaches public http(s) only.
+- Schema numbers beyond `System.Decimal`, and RFC 5322 comment or group e-mail addresses, are refused.
+- `DateTime` contents cannot carry an arbitrary offset. Chain id <= 0 is refused. Anchor receipts have no parser.
+- Some `@base` values, a gzip header with reserved flags, and a DID of `.` or `..` behave differently.
+- A caller's own context client that auto-redirects is not counted per request.
+- Cancellation raises `OperationCanceledException`; rare socket errors keep .NET's wording.
 - Where Go panics or exits, .NET returns an error.
 
-## Problems found in Go itself
+## Problems found in Go itself (for the Go owner)
 
 - **Signature bypass (reproduced on v1.14.1 and main `6e9fde1`):** add `{"role":"_:x"}` to `@context` of a signed
-  JSON-LD credential, then add `"role":"admin"` to the subject: it still verifies. .NET refuses it.
+  JSON-LD credential, then add `"role":"admin"` to the subject: it still verifies.
 - JSON-LD issuer and holder are not bound to the signer; JwtProof2020 is not bound to the document.
-- A `@json` array claim is signed as a fixed error string; errors inside `@set`/`@list` are swallowed, so that data
-  is unsigned. A huge `iat` gets past key revocation.
-- An ecdsa-sd derived proof can fail Go's own verification (backslash escapes, interchangeable blank nodes).
+- `@json` array claims and errors inside `@set`/`@list` leave data unsigned. A huge `iat` gets past key revocation.
+- An ecdsa-sd derived proof can fail Go's own verification.
 - The default DID resolver and status client have no private-address guard.
 - On the shipped DIDRegistry bytecode, a DID-signed `setDocumentHash` reverts with Go's transaction and ours.
-
-## Other open decisions
-
-- `CredentialRegistry` with no trusted address believes any emitter, as in Go. Require an opt-in instead?
-- JSON-LD presentation verification does not require `proofPurpose: authentication`, as in Go.

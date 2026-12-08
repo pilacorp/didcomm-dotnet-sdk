@@ -24,8 +24,8 @@ JO-A18 | ✅ same | Jwk.ToPublicKey/FromPublicKey
 JO-A19 | ✅ same | SelectiveDisclosure.Split
 JO-A20 | ✅ same | SelectiveDisclosure.ParseDisclosure, Disclosure
 JO-A21 | ✅ same | SelectiveDisclosure.Conceal, ConcealOptions
-JO-A22 | ✅ same | IReadOnlyList<object?> path, SelectiveDisclosure.FormatPath
-JO-A23 | ✅ same | SelectiveDisclosure.Recreate, Recreated.Claims
+JO-A22 | ✅ same | IReadOnlyList<object?> path, SelectiveDisclosure.FormatPath (Go Path.String output, GoJoseCaseTests.PathString)
+JO-A23 | ✅ same | SelectiveDisclosure.Recreate (takes the encoded strings, Go the parsed disclosures), Recreated.Claims
 JO-A24 | ✅ same | Recreated.Disclosures
 JO-A25 | ✅ same | Recreated.Disclosed
 JO-A26 | ✅ same | Recreated.Issued, ClaimNode
@@ -59,7 +59,7 @@ JO-023 | ✅ same | differential vs Go; JsonTests.LoneSurrogateKeyComparesAsRepl
 JO-024 | ✅ same | differential vs Go; JsonTests.EncodeMatchesGoBytes (bytes from Go)
 JO-025 | ✅ same | differential vs Go; JsonTests.EncodeMatchesGoBytes (bytes from Go)
 JO-026 | ✅ same | differential vs Go; JsonTests.EncodeRejectsUnencodable
-JO-027 | ⚠️ unverified | raw fragments are json.RawMessage in Go and JsonElement/JsonNode here, no common input; JsonTests.EncodeRawJson (raw fragment = JsonElement/JsonNode)
+JO-027 | ✅ same | differential vs Go; the same raw bytes as JsonElement and JsonNode: same decision and output (JsonNode used to escape non-ASCII, accept bad UTF-8 and crash on an escaped lone surrogate: fixed); GoJoseCaseTests.RawFragments
 JO-028 | ✅ same | differential vs Go; JwsTests.RoundTrip; JwsTests.GoTokenVerifiesAndEs256kBytesMatch
 JO-029 | ✅ same | differential vs Go; JwsTests.RoundTrip; JwsTests.GoTokenVerifiesAndEs256kBytesMatch
 JO-030 | ✅ same | differential vs Go; JwsTests.RoundTrip; JwsTests.GoTokenVerifiesAndEs256kBytesMatch
@@ -77,8 +77,8 @@ JO-041 | ✅ same | differential vs Go; JwsTests.SelfCheck
 JO-042 | ✅ same | differential vs Go; JwsTests.SelfCheck
 JO-043 | ✅ same | differential vs Go; JwsTests.HighSIsKept
 JO-044 | ✅ same | differential vs Go; JwsTests.SignerFailure
-JO-045 | ⚠️ unverified | cancellation inside a signer not run against Go; JwsTests.SignerFailure
-JO-046 | ⚠️ unverified | that the caller's header is untouched is checked in .NET only; JwsTests.HeaderAlgMustMatch
+JO-045 | ✅ same | differential vs Go; cancelled before or inside the signer, which gives up or goes on; GoJoseCaseTests.CancellationAndHeader
+JO-046 | ✅ same | differential vs Go; accepted and refused headers left untouched on both sides; GoJoseCaseTests.CancellationAndHeader, RefusedHeaderIsUntouched
 JO-047 | ✅ same | differential vs Go; JwsTests.DigestSigner
 JO-048 | ✅ same | differential vs Go; JwsTests.DigestSigner
 JO-049 | ✅ same | differential vs Go; JwsTests.RoundTrip
@@ -99,8 +99,8 @@ JO-063 | ✅ same | differential vs Go; JwsTests.VerifyRules
 JO-064 | ✅ same | differential vs Go; JwsTests.VerifySignatureChecks
 JO-065 | ✅ same | differential vs Go; JwsTests.VerifySignatureChecks
 JO-066 | ✅ same | differential vs Go; JwsTests.VerifySignatureChecks
-JO-067 | ⚠️ unverified | the exact s=n+1 vector with a valid s=1 not built; both refuse other out-of-range scalars; JwsTests.Secp256k1DoesNotReduceModN
-JO-068 | ⚠️ unverified | the exact r=n+1 vector with a valid r=1 not built; both refuse other out-of-range scalars; JwsTests.Secp256k1DoesNotReduceModN
+JO-067 | ✅ same | differential vs Go; Go-built key and signatures s=1, n+1, n-1, 0; GoJoseCaseTests.ScalarsAreNotReducedModN
+JO-068 | ✅ same | differential vs Go; Go-built key and signatures r=1, n+1; GoJoseCaseTests.ScalarsAreNotReducedModN
 JO-069 | ✅ same | differential vs Go; JwsTests.Rfc7515AppendixA3
 JO-070 | ✅ same | differential vs Go; JwsTests.VerifySignatureChecks
 JO-071 | ✅ same | differential vs Go; JwsTests.VerifySignatureChecks
@@ -127,7 +127,7 @@ JO-091 | ✅ same | differential vs Go; JwtJwkTests.Aud
 JO-092 | ✅ same | differential vs Go; JwtJwkTests.Aud
 JO-093 | ✅ same | differential vs Go; JwtJwkTests.Aud
 JO-094 | ✅ same | differential vs Go; JwtJwkTests.JwkRoundTrip
-JO-095 | ⚠️ unverified | a foreign curve implementation is language specific; JwtJwkTests.ForeignSecp256k1Implementation
+JO-095 | ✅ same | differential vs Go; hand-built secp256k1 curve on both sides: same JWK and the same RFC 6979 token bytes; another order is refused; GoJoseCaseTests.ForeignCurveSigner
 JO-096 | ✅ same | differential vs Go; JwtJwkTests.JwkLeadingZeroAndBadKeys; GoVectorTests.SameDecisionsAndResultsAsGo(jwk)
 JO-097 | ✅ same | differential vs Go; JwtJwkTests.JwkLeadingZeroAndBadKeys; GoVectorTests.SameDecisionsAndResultsAsGo(jwk)
 JO-098 | ✅ same | differential vs Go; JwtJwkTests.JwkLeadingZeroAndBadKeys; GoVectorTests.SameDecisionsAndResultsAsGo(jwk)
@@ -176,7 +176,7 @@ JO-140 | ✅ same | differential vs Go; SdJwtTests.ConcealRejects
 JO-141 | ✅ same | differential vs Go; SdJwtTests.ConcealRejects
 JO-142 | ✅ same | differential vs Go; SdJwtTests.ConcealRejects
 JO-143 | ✅ same | differential vs Go; SdJwtTests.ConcealRoundTrip
-JO-144 | ⚠️ unverified | random values: only shape and length compared; SdJwtTests.ConcealRoundTrip
+JO-144 | ✅ same | differential vs Go; both fed the same random stream: payload and disclosures byte for byte; GoConcealRandomTests.SameRandomnessSameBytes
 JO-145 | ✅ same | differential vs Go; SdJwtTests.ConcealRoundTrip
 JO-146 | ✅ same | differential vs Go; SdJwtTests.RfcKeyBinding
 JO-147 | ✅ same | differential vs Go; SdJwtTests.KbRoundTrip; SdJwtTests.GoSdJwtVerifies

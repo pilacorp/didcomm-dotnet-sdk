@@ -118,6 +118,12 @@ public class StatusGzipProofParityTests
         Assert.Equal(13, p.ToMap().Count);
     }
 
+    [Fact]
+    public void Proof_NamesMatchInAnyCase() => SameJson(
+        // printed by Go's ProofFromMap(...).ToMap()
+        "{\"TYPE\":5,\"created\":\"c\",\"domain\":\"a\",\"previousProof\":\"p\",\"proofValue\":\"z\",\"verificationMethod\":\"v\"}",
+        Proof.FromMap(Map("{\"PROOFVALUE\":\"z\",\"Domain\":[\"a\"],\"TYPE\":5,\"Created\":\"c\",\"verificationmethod\":\"v\",\"PreviousProof\":\"p\"}")).ToMap());
+
     [Theory]
     [InlineData("{\"type\":\"t\",\"domain\":[\"a\",\"b\"],\"previousProof\":[\"p0\",\"p1\"],\"customTerm\":{\"n\":[\"x\",1]}}")]
     [InlineData("{\"type\":\"t\",\"previousProof\":{\"id\":\"urn:prev\"},\"proofValue\":\"z\"}")]

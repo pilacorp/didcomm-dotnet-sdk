@@ -503,10 +503,110 @@ public class ProcessorBoundsTests : IDisposable
     {
         using var srv = UseServer(c =>
         {
-            c.Response.AddHeader("Link", "<http://[>; rel=\"alternate\"; type=\"application/ld+json\">");
+            c.Response.AddHeader("Link", "<%zz>; rel=\"alternate\"; type=\"application/ld+json\""); // Go's test input
             WriteContext(c);
         });
         Refuses<ContextSchemeException>(() => SdJsonLd.ToRdfNQuads(DocUsing(srv.Url, "term")));
+    }
+
+    // json-gold's decoder: one strict JSON value, whatever follows it ignored.
+    [Theory]
+    [InlineData("{\"@context\":{}} {}", true)]
+    [InlineData("{\"@context\":{}}junk", true)]
+    [InlineData("{/*c*/\"@context\":{}}", false)]
+    [InlineData("{'@context':{}}", false)]
+    [InlineData("{\"@context\":{},}", false)]
+    [InlineData("{\"@context\":{},\"x\":NaN}", false)]
+    [InlineData("{\"@context\":{},\"x\":1e400}", false)]
+    [InlineData("\ufeff{\"@context\":{}}", false)]
+    public void LoadDocument_DecodesOneStrictValue(string body, bool accepted)
+    {
+        using var srv = UseServer(c => Write(c, body));
+        var e = Record.Exception(() => ContextFetcher.Load(new Uri(srv.Url + "/")));
+        Assert.True(accepted == (e == null), e?.ToString());
+    }
+
+    // Only the first value has to fit in the limit, and the budget is charged what Go would cache: the value compact.
+    [Fact]
+    public void LoadDocument_MeasuresTheValueNotTheResponse()
+    {
+        using var srv = UseServer(c => Write(c, "{ \"@context\" : { } }" + new string(' ', ContextFetcher.MaxContextBytes)));
+        Assert.Equal("{\"@context\":{}}\n".Length, ContextFetcher.Load(new Uri(srv.Url + "/")).Size);
+    }
+
+    // json-gold compares the whole Content-Type, looks at the first alternate only and resolves an alternate against
+    // the URL it asked for, not the one a redirect reached.
+    [Theory]
+    [InlineData("/params", true)]
+    [InlineData("/other-type-first", false)]
+    [InlineData("/two-context-links", false)]
+    [InlineData("/moved", true)]
+    public void LoadDocument_ReadsLinkHeadersAsJsonGold(string path, bool accepted)
+    {
+        const string alternate = "rel=\"alternate\"; type=\"application/ld+json\"";
+        using var srv = UseServer(c =>
+        {
+            switch (c.Request.Url!.AbsolutePath)
+            {
+                case "/params":
+                    c.Response.AddHeader("Link", $"</context>; {alternate}");
+                    Write(c, "not json", "application/ld+json; charset=utf-8");
+                    break;
+                case "/other-type-first":
+                    c.Response.AddHeader("Link", $"</x>; rel=\"alternate\"; type=\"text/csv\", </context>; {alternate}");
+                    Write(c, "not json", "text/html");
+                    break;
+                case "/two-context-links":
+                    const string link = "</context>; rel=\"http://www.w3.org/ns/json-ld#context\"";
+                    c.Response.AddHeader("Link", $"{link}, {link}");
+                    Write(c, "{}", "application/json");
+                    break;
+                case "/moved":
+                    c.Response.Redirect("/deeper/doc");
+                    break;
+                case "/deeper/doc":
+                    c.Response.AddHeader("Link", $"<context>; {alternate}");
+                    Write(c, "", "text/html");
+                    break;
+                case "/context":
+                    WriteContext(c);
+                    break;
+                default:
+                    c.Response.StatusCode = 404;
+                    break;
+            }
+        });
+        var e = Record.Exception(() => ContextFetcher.Load(new Uri(srv.Url + path)));
+        Assert.True(accepted == (e == null), e?.ToString());
+    }
+
+    [Fact]
+    public void LoadDocument_RefusesTheUnspecifiedAddressAsNotPublic() =>
+        Refuses<ContextAddressException>(() => ContextFetcher.Load(new Uri("http://0.0.0.0:1/context")));
+
+    // Go follows a chain of contexts up to the load limit; a thread too small for it gets an error, not a crash.
+    [Fact]
+    public void NestedRemoteContexts_FollowTheLoadLimit()
+    {
+        using var srv = UseServer(c =>
+        {
+            var left = int.Parse(c.Request.Url!.AbsolutePath[1..]);
+            Write(c, left == 0
+                ? "{\"@context\":{\"term\":\"https://example.org/term\"}}"
+                : $"{{\"@context\":\"{c.Request.Url.GetLeftPart(UriPartial.Authority)}/{left - 1}\"}}");
+        });
+        Exception? Run(int chain, int stack)
+        {
+            Exception? error = null;
+            var thread = new Thread(() => error = Record.Exception(() => SdJsonLd.ToRdfNQuads(DocUsing($"{srv.Url}/{chain}", "term"))), stack);
+            thread.Start();
+            thread.Join();
+            return error;
+        }
+        Assert.Null(Run(500, 16 << 20));
+        Assert.True(Has<ContextOverflowException>(Run(1024, 16 << 20)));
+        var small = Run(1000, 192 << 10);
+        Assert.True(small == null || Has<ContextOverflowException>(small), small?.ToString());
     }
 
     [Fact]

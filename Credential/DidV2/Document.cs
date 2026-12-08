@@ -182,10 +182,27 @@ public static class DidV2Document
 
     public static string ToHashJson(DidDocument doc) => ToJson(doc);
 
+    private static readonly JsonSerializerOptions Written =
+        new() { MaxDepth = 10000, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    // Go's didv2 DIDDocument and VerificationMethod.
+    private static readonly GoShape Shape = GoShape.Struct(
+        ("@context", GoShape.List(GoShape.String)),
+        ("id", GoShape.String),
+        ("controller", GoShape.String),
+        ("verificationMethod", GoShape.List(GoShape.Struct(
+            ("id", GoShape.String), ("type", GoShape.String), ("controller", GoShape.String), ("publicKeyHex", GoShape.String),
+            ("publicKeyJwk", GoShape.Map), ("publicKeyMultibase", GoShape.String), ("revoked", GoShape.Pointer(GoShape.Time)),
+            ("revocationReason", GoShape.String)))),
+        ("authentication", GoShape.List(GoShape.String)),
+        ("assertionMethod", GoShape.List(GoShape.String)),
+        ("didDocumentMetadata", GoShape.Map));
+
     public static DidDocument ParseDidDocumentJson(string json)
     {
-        // Go's encoding/json nests up to 10000 levels.
-        using var doc = JsonDocument.Parse(ReplaceLoneSurrogates(json), new JsonDocumentOptions { MaxDepth = 10000 });
+        // Read as Go decodes it (repeated members merged), then take it apart.
+        var normalized = Shape.Decode(json)?.ToJsonString(Written) ?? "{}";
+        using var doc = JsonDocument.Parse(normalized, new JsonDocumentOptions { MaxDepth = 10000 });
         var root = doc.RootElement;
         // An absent or null member stays null, as Go's nil slice / map, so it is hashed as null.
         var result = new DidDocument
@@ -337,49 +354,5 @@ public static class DidV2Document
             map[p.Name] = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString()! : p.Value.Clone();
         }
         return map;
-    }
-
-    // Go's encoding/json decodes an unpaired \uD800-\uDFFF escape as U+FFFD; System.Text.Json throws on it.
-    private static string ReplaceLoneSurrogates(string json)
-    {
-        if (!json.Contains("\\u", StringComparison.Ordinal)) return json;
-        var sb = new StringBuilder(json.Length);
-        var inString = false;
-        for (var i = 0; i < json.Length; i++)
-        {
-            var c = json[i];
-            if (c == '"') inString = !inString;
-            if (!inString || c != '\\' || i + 1 >= json.Length)
-            {
-                sb.Append(c);
-                continue;
-            }
-            if (json[i + 1] != 'u' || !TryHex4(json, i + 2, out var u) || !char.IsSurrogate(u))
-            {
-                sb.Append(c).Append(json[i + 1]); // copies the escaped char, so an escaped quote stays in the string
-                i++;
-                continue;
-            }
-            if (char.IsHighSurrogate(u) && i + 11 < json.Length && json[i + 6] == '\\' && json[i + 7] == 'u'
-                && TryHex4(json, i + 8, out var low) && char.IsLowSurrogate(low))
-            {
-                sb.Append(json, i, 12);
-                i += 11;
-                continue;
-            }
-            sb.Append("\\ufffd");
-            i += 5;
-        }
-        return sb.ToString();
-    }
-
-    private static bool TryHex4(string s, int at, out char c)
-    {
-        c = '\0';
-        if (at + 4 > s.Length
-            || !ushort.TryParse(s.AsSpan(at, 4), System.Globalization.NumberStyles.AllowHexSpecifier, null, out var v))
-            return false;
-        c = (char)v;
-        return true;
     }
 }

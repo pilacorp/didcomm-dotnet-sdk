@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.SdJwt;
 
@@ -186,7 +187,7 @@ public static class SdJwt
     {
         var salt = RandomSalt();
         var disclosureArr = BuildDisclosureArray(resolved, salt);
-        var disclosureJson = JsonSerializer.Serialize(disclosureArr);
+        var disclosureJson = JsonSerializer.Serialize(disclosureArr, GoShape.Deep);
         var encoded = U.Base64UrlEncode(Encoding.UTF8.GetBytes(disclosureJson));
         var digest = HashDisclosure(sdAlg, encoded);
         ApplyDisclosureToVc(resolved, digest);
@@ -522,10 +523,10 @@ public static class SdJwt
         return new ParsedSdJwt { BaseJwt = issuer, Disclosures = disclosures, DecodedDisclosures = decoded };
     }
 
-    public static string BuildSdJwtPresentation(string issuerSignedJwt, IEnumerable<string> selectedDisclosures)
+    public static string BuildSdJwtPresentation(string issuerSignedJwt, IEnumerable<string>? selectedDisclosures)
     {
         var sb = new StringBuilder(issuerSignedJwt);
-        foreach (var sel in selectedDisclosures)
+        foreach (var sel in selectedDisclosures ?? [])
         {
             if (string.IsNullOrEmpty(sel))
             {
@@ -567,7 +568,7 @@ public static class SdJwt
         byte[] decoded;
         try
         {
-            decoded = U.Base64UrlDecode(disc);
+            decoded = U.RawUrlDecode(disc);
         }
         catch (Exception ex)
         {
@@ -577,7 +578,7 @@ public static class SdJwt
         object? parsed;
         try
         {
-            using var doc = JsonDocument.Parse(decoded);
+            using var doc = Util.GoShape.ParseDocument(decoded);
             parsed = Normalize(doc.RootElement);
         }
         catch (JsonException ex)

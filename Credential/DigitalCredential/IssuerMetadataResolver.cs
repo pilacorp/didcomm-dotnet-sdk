@@ -82,7 +82,7 @@ public sealed class IssuerMetadataResolver : IIssuerKeyResolver
     private async Task<(IssuerPublicKey[] Keys, DateTimeOffset Expires)> FetchAsync(string iss, string metadataUrl, DateTimeOffset sent,
         CancellationToken cancellationToken)
     {
-        var (body, fresh) = await SafeHttp.GetAsync(_client, metadataUrl, ["application/json"], _limits, cancellationToken).ConfigureAwait(false);
+        var (body, fresh) = await RetrieveAsync("the issuer metadata", metadataUrl, ["application/json"], cancellationToken).ConfigureAwait(false);
         var expires = sent + fresh;
         var metadata = Object(body, "the issuer metadata");
         if (metadata.GetValueOrDefault("issuer") is not string issuer) throw new NoUsableKeyException("the issuer metadata has no string issuer");
@@ -100,12 +100,26 @@ public sealed class IssuerMetadataResolver : IIssuerKeyResolver
             if (jwksUri is not string s || !Uris.Valid(s) || Url.Parse(s) is not { IsHttps: true })
                 throw new NoUsableKeyException("jwks_uri is not an https URL with a host and no userinfo");
             var requested = Now();
-            var (jwkBody, jwkFresh) = await SafeHttp.GetAsync(_client, s, ["application/jwk-set+json", "application/json"], _limits,
-                cancellationToken).ConfigureAwait(false);
+            var (jwkBody, jwkFresh) = await RetrieveAsync("the JWK Set", s, ["application/jwk-set+json", "application/json"], cancellationToken)
+                .ConfigureAwait(false);
             if (requested + jwkFresh < expires) expires = requested + jwkFresh;
             set = Object(jwkBody, "the JWK Set from jwks_uri");
         }
         return (SigningKeys(set), expires);
+    }
+
+    private async Task<(byte[] Body, TimeSpan Fresh)> RetrieveAsync(string what, string url, string[] mediaTypes, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await SafeHttp.GetAsync(_client, url, mediaTypes, _limits, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FetchException e)
+        {
+            throw e.Wrap($"issuermeta: fetching {what}: ", e.NotFollowed
+                ? ": the redirect leaves the origin of the URL requested for a target Config.Redirects does not allow; the issuer must serve it from that origin, or the verifier allows the target with RedirectTo"
+                : "");
+        }
     }
 
     private static Dictionary<string, object?> Object(byte[] body, string what)

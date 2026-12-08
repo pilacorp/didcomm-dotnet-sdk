@@ -62,10 +62,10 @@ public class ReviewParityTests
     }
 
     [Fact]
-    public void VerificationMethodResolver_BlocksPrivateHostsByDefault()
+    public void VerificationMethodResolver_BlocksPrivateHostsWhenNotAllowed()
     {
         var ex = Assert.ThrowsAny<Exception>(() =>
-            new VerificationMethodResolver("http://127.0.0.1:1").ResolveDocument("did:example:a"));
+            new VerificationMethodResolver("http://127.0.0.1:1", allowPrivateHosts: false).ResolveDocument("did:example:a"));
         Assert.Contains("blocked address", ex.Message);
     }
 

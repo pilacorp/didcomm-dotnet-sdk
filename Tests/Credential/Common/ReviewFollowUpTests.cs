@@ -14,7 +14,7 @@ namespace Pila.CredentialSdk.DidComm.Tests.Credential.Common;
 public class ReviewFollowUpTests
 {
     [Fact]
-    public void Base64UrlDecode_IsStrictLikeGoRawUrlEncoding()
+    public void Base64UrlDecode_IsStrictLikeGoJoseDecodeSegment()
     {
         Assert.Equal(new byte[] { 1, 2, 3 }, U.Base64UrlDecode("AQID"));
         Assert.Throws<FormatException>(() => U.Base64UrlDecode("WyJhIl0="));       // padding
@@ -64,9 +64,9 @@ public class ReviewFollowUpTests
     }
 
     [Fact]
-    public void VerificationMethodResolver_RefusesPrivateHostsByDefault()
+    public void VerificationMethodResolver_RefusesPrivateHostsWhenNotAllowed()
     {
-        var resolver = new VerificationMethodResolver("http://127.0.0.1:9");
+        var resolver = new VerificationMethodResolver("http://127.0.0.1:9", allowPrivateHosts: false);
         var e = Assert.ThrowsAny<Exception>(() => resolver.ResolveDocument("did:example:a"));
         Assert.Contains("blocked address", e.Message + e.InnerException?.Message);
     }

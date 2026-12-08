@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 
@@ -59,10 +60,6 @@ internal sealed class TermDefinition
 
 internal sealed partial class JsonLdContext
 {
-    // A remote context that includes itself is not caught by json-gold, only by the load budget; this bound
-    // keeps the same refusal from becoming a stack overflow first.
-    private const int MaxRemoteDepth = 100;
-
     private static readonly Regex IgnoredKeyword = new(@"\A@[a-zA-Z]+\z", RegexOptions.CultureInvariant);
 
     private readonly Func<string, JToken> _load;
@@ -121,13 +118,13 @@ internal sealed partial class JsonLdContext
 
     internal bool HasContainer(string property, string value) => Term(property)?.Container?.Contains(value) == true;
 
-    internal JsonLdContext Parse(JToken? localContext) => Parse(localContext, [], false, true, false, 0);
+    internal JsonLdContext Parse(JToken? localContext) => Parse(localContext, [], false, true, false);
 
     internal JsonLdContext Parse(JToken? localContext, bool propagate, bool overrideProtected) =>
-        Parse(localContext, [], false, propagate, overrideProtected, 0);
+        Parse(localContext, [], false, propagate, overrideProtected);
 
     private JsonLdContext Parse(JToken? localContext, List<string> remoteContexts, bool parsingRemote, bool propagate,
-        bool overrideProtected, int depth)
+        bool overrideProtected)
     {
         var contexts = Arrayify(localContext);
         if (contexts.Count == 0) return this;
@@ -153,10 +150,12 @@ internal sealed partial class JsonLdContext
                     var uri = Iri.Resolve(result._base, (string)context!);
                     if (remoteContexts.Contains(uri)) throw Error("recursive context inclusion", uri);
                     remoteContexts.Add(uri);
-                    if (depth >= MaxRemoteDepth) throw new ContextOverflowException();
+                    // A remote context that includes itself is not caught by json-gold, only by the load budget, which
+                    // allows 1024 nested loads. Where the stack cannot hold them, refuse instead of overflowing it.
+                    if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new ContextOverflowException();
                     var remote = RemoteContext(uri);
                     // json-gold hands the nested parse an empty chain (a Go copy into a zero-length slice).
-                    result = result.Parse(remote, [], true, true, overrideProtected, depth + 1);
+                    result = result.Parse(remote, [], true, true, overrideProtected);
                     continue;
                 }
                 case JTokenType.Object:

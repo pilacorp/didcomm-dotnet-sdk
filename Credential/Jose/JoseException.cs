@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Jose;
@@ -51,19 +52,34 @@ public sealed class JoseException : Exception
         return false;
     }
 
-    /// <summary>A value taken from a received token, quoted and cut to 32 UTF-8 bytes at a rune boundary.</summary>
+    /// <summary>A value taken from a received token, quoted and cut to 32 UTF-8 bytes at a rune boundary (Go errtext.Quote).</summary>
     internal static string Quote(string s)
     {
-        var b = new StringBuilder("\"");
-        var bytes = 0;
+        var (bytes, length) = (0, 0);
         foreach (var rune in s.EnumerateRunes())
         {
             bytes += rune.Utf8SequenceLength;
-            if (bytes > 32) return b.Append("\"...").ToString();
-            if (rune.Value is '"' or '\\') b.Append('\\').Append((char)rune.Value);
-            else if (Rune.IsControl(rune) || (Rune.IsWhiteSpace(rune) && rune.Value != ' ')) b.Append($"\\u{rune.Value:x4}");
-            else b.Append(rune.ToString());
+            if (bytes > 32) return GoQuote(s[..length]) + "...";
+            length += rune.Utf16SequenceLength;
         }
-        return b.Append('"').ToString();
+        return GoQuote(s);
+    }
+
+    /// <summary>Go strconv.Quote.</summary>
+    internal static string GoQuote(string s)
+    {
+        var quoted = new StringBuilder("\"");
+        foreach (var rune in s.EnumerateRunes())
+        {
+            var c = rune.Value;
+            if (c is '"' or '\\') quoted.Append('\\').Append((char)c);
+            // Go IsPrint: letters, marks, numbers, punctuation, symbols and the ASCII space.
+            else if (c == ' ' || Rune.GetUnicodeCategory(rune) is <= UnicodeCategory.OtherNumber
+                or >= UnicodeCategory.ConnectorPunctuation and <= UnicodeCategory.OtherSymbol) quoted.Append(rune.ToString());
+            else if (c is >= 7 and <= 13) quoted.Append('\\').Append("abtnvfr"[c - 7]);
+            else if (c < ' ' || c == 0x7f) quoted.Append($"\\x{c:x2}");
+            else quoted.Append(c <= 0xffff ? $"\\u{c:x4}" : $"\\U{c:x8}");
+        }
+        return quoted.Append('"').ToString();
     }
 }

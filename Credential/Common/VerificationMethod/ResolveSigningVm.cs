@@ -7,6 +7,15 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 public interface IDidDocumentResolver
 {
     DidDocument ResolveDocument(string did);
+
+    /// <summary>
+    /// The cancellable form (Go's resolver takes a context). A resolver that does no I/O needs only the other one.
+    /// </summary>
+    DidDocument ResolveDocument(string did, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ResolveDocument(did);
+    }
 }
 
 public sealed class MemoryDidDocumentResolver : IDidDocumentResolver
@@ -45,13 +54,8 @@ public static class ResolveSigningVm
             ? SelectDefaultSigningVm(doc, purpose)
             : FindVerificationMethod(doc, url);
 
-        // Stricter than Go: a hard reason without a "revoked" time is refused too, as every verifier rejects it.
-        if (RevocationReasons.IsHardRevocationReason(vm.RevocationReason))
-        {
-            throw new InvalidOperationException(
-                $"verification method '{vm.Id}' revoked with hard reason '{vm.RevocationReason}'");
-        }
-        // Signing refuses any revoked method, whatever the date.
+        // Signing refuses any revoked method, whatever the date. As Go, a hard reason without a "revoked" time is not
+        // looked at here; every verifier rejects what such a key signs.
         if (vm.Revoked != null)
         {
             throw new InvalidOperationException(

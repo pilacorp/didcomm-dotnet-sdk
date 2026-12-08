@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Org.BouncyCastle.Crypto.Parameters;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 
@@ -11,23 +12,31 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 /// </summary>
 public class VerificationMethodResolver : IDidDocumentResolver
 {
-    // SSRF response-size cap: a DID document is small; refuse oversized bodies.
-    private const int MaxResponseBytes = 1 * 1024 * 1024;
-
-    // Auto-redirects are off so a resolver response cannot bounce the client onto an internal host.
-    private static readonly HttpClient DefaultHttpClient =
-        new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
 
     private readonly string _baseUrl;
     private readonly bool _allowPrivateHosts;
     private readonly HttpClient _httpClient;
 
-    /// <param name="httpClient">Replaces the default transport (10 s timeout, no redirects); null keeps it.</param>
-    public VerificationMethodResolver(string baseUrl, bool allowPrivateHosts = false, HttpClient? httpClient = null)
+    /// <summary>
+    /// Largest response body read. Go has no limit; set this (for example 1 &lt;&lt; 20) to refuse large documents.
+    /// </summary>
+    public int MaxResponseBytes { get; init; } = ResolverGuard.DefaultMaxBytes;
+
+    /// <param name="baseUrl">The resolver endpoint; the document is read from <c>baseUrl/&lt;did&gt;</c>.</param>
+    /// <param name="allowPrivateHosts">
+    /// True (the default, as Go's HTTPResolver) reaches any host, loopback and private ones included, and follows
+    /// redirects. Pass false when the base URL is not trusted: only public addresses are accepted, for the first request
+    /// and every redirect.
+    /// </param>
+    /// <param name="httpClient">
+    /// Replaces the default transport (10 s timeout, redirects followed); null keeps it. A client given here keeps
+    /// its own redirect policy, so pass one with AllowAutoRedirect off to refuse redirects.
+    /// </param>
+    public VerificationMethodResolver(string baseUrl, bool allowPrivateHosts = true, HttpClient? httpClient = null)
     {
         _baseUrl = baseUrl;
         _allowPrivateHosts = allowPrivateHosts;
-        _httpClient = httpClient ?? DefaultHttpClient;
+        _httpClient = httpClient ?? GoHttp.DefaultClient;
     }
 
     /// <summary>
@@ -35,6 +44,9 @@ public class VerificationMethodResolver : IDidDocumentResolver
     /// </summary>
     public DidDocument ResolveDocument(string did) =>
         ResolveToDocAsync(did).GetAwaiter().GetResult();
+
+    public DidDocument ResolveDocument(string did, CancellationToken cancellationToken) =>
+        ResolveToDocAsync(did, cancellationToken).GetAwaiter().GetResult();
 
     /// <summary>
     /// Gets the public key in hex format for a given verification method URL.
@@ -88,7 +100,8 @@ public class VerificationMethodResolver : IDidDocumentResolver
         return FindInDocAsync(parts[0], verificationMethodUrl);
     }
 
-    public Task<DidDocument> ResolveDocumentAsync(string did) => ResolveToDocAsync(did);
+    public Task<DidDocument> ResolveDocumentAsync(string did, CancellationToken cancellationToken = default) =>
+        ResolveToDocAsync(did, cancellationToken);
 
     public Task<ECPublicKeyParameters> EcPublicKeyFromEntryAsync(VerificationMethodEntry vm) =>
         Task.FromResult(VerificationMethodMaterial.EcPublicKeyFromEntry(vm));
@@ -140,55 +153,23 @@ public class VerificationMethodResolver : IDidDocumentResolver
     /// <summary>
     /// Resolves a DID to its document.
     /// </summary>
-    private async Task<DidDocument> ResolveToDocAsync(string did)
+    private async Task<DidDocument> ResolveToDocAsync(string did, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(did))
         {
             throw new InvalidOperationException("did is empty");
         }
-        // The DID is escaped into the path, so it cannot alter the host; validate the target before any request.
-        var apiUrl = $"{_baseUrl.TrimEnd('/')}/{PathEscape(did)}";
-        ResolverGuard.ValidateUrl(apiUrl, _allowPrivateHosts);
-
-        // HttpClient.Timeout stops at the headers under ResponseHeadersRead; one deadline covers the body too.
-        using var cts = new CancellationTokenSource(_httpClient.Timeout);
-        using var response = await _httpClient.GetAsync(apiUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token)
-            .ConfigureAwait(false);
-        if (response.StatusCode != System.Net.HttpStatusCode.OK)
-        {
-            throw new HttpRequestException($"DID resolver API returned non-200 status: {(int)response.StatusCode}");
-        }
-
-        // Read and parse response, capping the body size (SSRF/DoS guard).
-        if (response.Content.Headers.ContentLength is long len && len > MaxResponseBytes)
-        {
-            throw new InvalidOperationException($"DID resolver response too large: {len} bytes");
-        }
-        return DidDocument.Parse(await ReadCappedAsync(response, cts.Token).ConfigureAwait(false));
+        // The DID is escaped into the path, so it cannot alter the host. Base and path are joined as Go joins them.
+        var apiUrl = $"{_baseUrl}/{PathEscape(did)}";
+        return DidDocument.Parse(await ResolverGuard.GetStringAsync(_httpClient, apiUrl, _allowPrivateHosts,
+            _httpClient == GoHttp.DefaultClient, MaxResponseBytes, "DID resolver",
+            cancellationToken).ConfigureAwait(false));
     }
 
     // Go url.PathEscape: unlike Uri.EscapeDataString it leaves : @ & = + $ as they are.
     private static string PathEscape(string segment) => Uri.EscapeDataString(segment)
         .Replace("%3A", ":").Replace("%40", "@").Replace("%26", "&")
         .Replace("%3D", "=").Replace("%2B", "+").Replace("%24", "$");
-
-    private static async Task<string> ReadCappedAsync(HttpResponseMessage response, CancellationToken token)
-    {
-        await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-        var buffer = new byte[MaxResponseBytes + 1];
-        var total = 0;
-        int read;
-        while (total < buffer.Length
-               && (read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), token).ConfigureAwait(false)) > 0)
-        {
-            total += read;
-        }
-        if (total > MaxResponseBytes)
-        {
-            throw new InvalidOperationException("DID resolver response exceeds size cap");
-        }
-        return System.Text.Encoding.UTF8.GetString(buffer, 0, total);
-    }
 
     /// <summary>
     /// Converts a JWK to hex format for secp256k1 keys.
@@ -315,16 +296,36 @@ public class DidDocument
     [JsonPropertyName("didDocumentMetadata")]
     public Dictionary<string, object>? DidDocumentMetadata { get; set; }
 
-    private static readonly JsonSerializerOptions ParseOptions = new() { PropertyNameCaseInsensitive = true };
+    // Go's DIDDocument, VerificationMethodEntry and JWK.
+    private static readonly GoShape Shape = GoShape.Struct(
+        ("@context", GoShape.List(GoShape.String)),
+        ("id", GoShape.String),
+        ("verificationMethod", GoShape.List(GoShape.Struct(
+            ("id", GoShape.String), ("type", GoShape.String), ("controller", GoShape.String), ("publicKeyHex", GoShape.String),
+            ("publicKeyJwk", GoShape.Pointer(GoShape.Struct(("kty", GoShape.String), ("crv", GoShape.String),
+                ("x", GoShape.String), ("y", GoShape.String), ("n", GoShape.String), ("e", GoShape.String)))),
+            ("publicKeyMultibase", GoShape.String), ("revoked", GoShape.Pointer(GoShape.Time)),
+            ("revocationReason", GoShape.String)))),
+        ("authentication", GoShape.List(GoShape.String)),
+        ("assertionMethod", GoShape.List(GoShape.String)),
+        ("controller", GoShape.Any),
+        ("didDocumentMetadata", GoShape.Map));
 
     /// <summary>
     /// Reads a resolved DID document as Go does: @context must be a string array, relationships must be string
-    /// references and "revoked" must be an RFC 3339 time. Null members read as empty.
+    /// references and "revoked" must be an RFC 3339 time; repeated members merge. Null members read as empty.
     /// </summary>
     public static DidDocument Parse(string json)
     {
-        var doc = JsonSerializer.Deserialize<DidDocument>(json, ParseOptions)
-                  ?? throw new InvalidOperationException("Failed to parse DID document JSON");
+        DidDocument doc;
+        try
+        {
+            doc = Shape.Decode(json)?.Deserialize<DidDocument>(GoShape.Deep) ?? new DidDocument();
+        }
+        catch (FormatException e)
+        {
+            throw new InvalidOperationException($"invalid revoked time on a verification method: {e.Message}", e);
+        }
         doc.Context ??= new();
         doc.Id ??= string.Empty;
         doc.VerificationMethod = (doc.VerificationMethod ?? new()).Select(vm => vm ?? new()).ToList();
@@ -332,10 +333,6 @@ public class DidDocument
         {
             vm.Id ??= string.Empty;
             vm.Type ??= string.Empty;
-            if (vm.Revoked != null && !Util.Rfc3339.TryParse(vm.Revoked, out _))
-            {
-                throw new InvalidOperationException($"invalid revoked time '{vm.Revoked}' on verification method '{vm.Id}'");
-            }
         }
         return doc;
     }

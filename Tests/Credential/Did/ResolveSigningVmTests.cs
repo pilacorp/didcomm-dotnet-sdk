@@ -28,7 +28,7 @@ public class ResolveSigningVmTests
     }
 
     [Fact]
-    public void RejectsHardRevocationReasonWithoutTimestamp()
+    public void AcceptsAHardReasonWithoutTimestampAsGo()
     {
         var doc = SampleDoc(revokedKey1: false);
         doc.VerificationMethod =
@@ -42,9 +42,9 @@ public class ResolveSigningVmTests
             }
         ];
         doc.AssertionMethod = [$"{Did}#key-1"];
-        var ex = Assert.Throws<InvalidOperationException>(() =>
-            ResolveSigningVm.Resolve(Did, "assertionMethod", "key-1", new MemoryDidDocumentResolver(doc)));
-        Assert.Contains("hard reason 'keyCompromise'", ex.Message);
+        // Go resolves it for signing; verification rejects the signature (JsonMapBehaviourTests, JwtParityTests).
+        Assert.Equal($"{Did}#key-1",
+            ResolveSigningVm.Resolve(Did, "assertionMethod", "key-1", new MemoryDidDocumentResolver(doc)).Url);
     }
 
     [Fact]

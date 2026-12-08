@@ -43,18 +43,8 @@ public static class JwsDetached
         return algEl.GetString() ?? throw new InvalidOperationException("jws header missing alg");
     }
 
-    /// <summary>
-    /// Go base64.RawURLEncoding: unpadded base64url that, unlike the strict decoder, ignores unused trailing bits.
-    /// </summary>
-    public static byte[] DecodeSegment(string segment)
-    {
-        segment = segment.Replace("\r", "").Replace("\n", ""); // Go's decoder skips line breaks
-        if (segment.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) || segment.Length % 4 == 1)
-        {
-            throw new FormatException("illegal base64url data");
-        }
-        return Convert.FromBase64String(segment.Replace('-', '+').Replace('_', '/').PadRight((segment.Length + 3) / 4 * 4, '='));
-    }
+    /// <summary>Go base64.RawURLEncoding (<see cref="Util.Util.RawUrlDecode"/>).</summary>
+    public static byte[] DecodeSegment(string segment) => Util.Util.RawUrlDecode(segment);
 
     public static byte[] SigningInput(string encHeader, byte[] payload)
     {

@@ -43,7 +43,7 @@ DC-001 | ✅ same | differential vs Go; CredentialTests.SerializeAndHash
 DC-002 | ✅ same | differential vs Go; CredentialTests.SerializeAndHash
 DC-003 | ✅ same | differential vs Go; CredentialTests.ParseRefusesMalformed, ParseLimitsAndStructureOnly
 DC-004 | ✅ same | differential vs Go; CredentialTests.ParseLimitsAndStructureOnly
-DC-005 | N/A | no empty credential object exists: the constructor is private (Parse, IssueAsync, PresentAsync only)
+DC-005 | N/A | re-checked: DcCredential is a class with a private constructor (Parse, IssueAsync, PresentAsync only), so Go's zero value cannot exist
 DC-006 | ✅ same | differential vs Go; IssueTests.OutputFormAndPlainClaims
 DC-007 | ✅ same | differential vs Go; IssueTests.OptionalForms
 DC-008 | ✅ same | differential vs Go; IssueTests.OutputFormAndPlainClaims
@@ -51,7 +51,7 @@ DC-009 | ✅ same | differential vs Go; IssueTests.OutputFormAndPlainClaims
 DC-010 | ✅ same | differential vs Go; IssueTests.OutputFormAndPlainClaims
 DC-011 | ✅ same | differential vs Go; IssueTests.OutputFormAndPlainClaims
 DC-012 | ✅ same | differential vs Go; IssueTests.RefusesRequest (012 also KeyAndSignerErrors)
-DC-013 | ⚠️ unverified | only the empty VCT compared; Go's invalid UTF-8 has no .NET equivalent (a lone surrogate is refused, .NET test); IssueTests.RefusesRequest (012 also KeyAndSignerErrors)
+DC-013 | ✅ same | differential vs Go; empty VCT; Go given a lone surrogate as bytes ED A0 80 and .NET as U+D800 decide the same; IssueTests.RefusesRequest, LoneSurrogate (012 also KeyAndSignerErrors)
 DC-014 | ✅ same | differential vs Go; IssueTests.RefusesRequest (012 also KeyAndSignerErrors)
 DC-015 | ✅ same | differential vs Go; IssueTests.RefusesRequest (012 also KeyAndSignerErrors)
 DC-016 | ✅ same | differential vs Go; IssueTests.RefusesRequest (012 also KeyAndSignerErrors)
@@ -172,7 +172,7 @@ DC-133 | ✅ same | differential vs Go; VerifyTests.StatusPolicy
 DC-134 | ✅ same | differential vs Go; VerifyTests.Cancellation, StatusPolicy
 DC-135 | ✅ same | differential vs Go; VerifyTests.StatusPolicy
 DC-140 | ✅ same | differential vs Go; VerifyTests.Cancellation, StatusPolicy
-DC-141 | N/A | options are one VerifyOptions record: a property cannot be passed twice
+DC-141 | N/A | re-checked: options are one VerifyOptions record; naming a property twice in an initializer does not compile (CS1912)
 DC-142 | ✅ same | differential vs Go; VerifyTests.OptionValidation
 DC-143 | ✅ same | differential vs Go; VerifyTests.NullResolverAndUnsupportedAlg (null checker/option means unset; there is no null context)
 DC-144 | ✅ same | differential vs Go; VerifyTests.OptionValidation
@@ -207,11 +207,11 @@ DC-174 | ✅ same | differential vs Go; IssuerMetadataTests.NotSupported
 DC-175 | ✅ same | differential vs Go; IssuerMetadataTests.NotSupported
 DC-176 | ✅ same | differential vs Go; IssuerMetadataTests.InlineKeys
 DC-177 | ✅ same | differential vs Go; IssuerMetadataTests.JwksUri
-DC-178 | ⚠️ unverified | hit and refetch compared, the 3599/3600 s boundary only in .NET; IssuerMetadataTests.CacheLifetime
+DC-178 | ✅ same | differential vs Go; 3599.999 s / 3600 s on both sides with a controlled clock; GoHttpCacheTests.MetadataLifetime
 DC-179 | ✅ same | differential vs Go; IssuerMetadataTests.CacheLifetime
 DC-180 | ✅ same | differential vs Go; IssuerMetadataTests.CacheLifetime
 DC-181 | ✅ same | differential vs Go; IssuerMetadataTests.CacheLifetime
-DC-182 | ⚠️ unverified | cache budget not run against Go; IssuerMetadataTests.CacheBudget
+DC-182 | ✅ same | differential vs Go; same budget script and four random 600-call scripts give the same hits and misses; GoHttpCacheTests.MetadataBudget, MetadataRandomScript
 DC-183 | ✅ same | differential vs Go; IssuerMetadataTests.NoUsableKey
 DC-184 | ✅ same | differential vs Go; IssuerMetadataTests.NoUsableKey
 DC-185 | ✅ same | differential vs Go; IssuerMetadataTests.NoUsableKey
@@ -265,8 +265,8 @@ DC-276 | ✅ same | differential vs Go; StatusListTests.SignatureTypeAndConfig
 DC-277 | ✅ same | differential vs Go; StatusListTests.SignatureTypeAndConfig
 DC-278 | ✅ same | differential vs Go; StatusListTests.SignatureTypeAndConfig
 DC-279 | ✅ same | differential vs Go; StatusListTests.SignatureTypeAndConfig
-DC-280 | ⚠️ unverified | TooOld compared; leaving the cache at that age only in .NET; StatusListTests.SkewAndMaxAge
-DC-281 | ⚠️ unverified | timing: not run against Go; StatusListTests.ExpiresWhileDecoding
+DC-280 | ✅ same | differential vs Go; GoStatusCacheTests.MaxAgeEndsTheCacheEntry
+DC-281 | ✅ same | differential vs Go; decode slots held on both sides while the clock moves; GoStatusCacheTests.ExpiresWhileWaitingForADecodeSlot
 DC-282 | ✅ same | differential vs Go; StatusListTests.Schemes
 DC-283 | ✅ same | differential vs Go; StatusListTests.Schemes
 DC-284 | ✅ same | differential vs Go; StatusListTests.Schemes
@@ -274,13 +274,13 @@ DC-285 | ✅ same | differential vs Go; StatusListTests.Fetching
 DC-286 | ✅ same | differential vs Go; StatusListTests.Fetching
 DC-287 | ✅ same | differential vs Go; StatusListTests.Fetching
 DC-288 | ✅ same | differential vs Go; StatusListTests.Fetching
-DC-289 | ⚠️ unverified | cache key not run against Go; StatusListTests.Cache
-DC-290 | ⚠️ unverified | cache lifetime not run against Go; StatusListTests.Cache
+DC-289 | ✅ same | differential vs Go; GoStatusCacheTests.CacheKey
+DC-290 | ✅ same | differential vs Go; GoStatusCacheTests.CacheLifetime
 DC-291 | ✅ same | differential vs Go; StatusListTests.Cache
-DC-292 | ⚠️ unverified | refetch compared; using a list that has grown only in .NET; StatusListTests.Cache
-DC-293 | ⚠️ unverified | cache budget not run against Go; StatusListTests.CacheBudgetAndOrder
-DC-294 | ⚠️ unverified | cache ordering not run against Go; StatusListTests.CacheBudgetAndOrder, ConcurrentFetchesOutOfOrder
-DC-295 | ⚠️ unverified | concurrency not run against Go; StatusListTests.ConcurrentFetchesOutOfOrder
+DC-292 | ✅ same | differential vs Go; GoStatusCacheTests.GrownList
+DC-293 | ✅ same | differential vs Go; GoStatusCacheTests.CacheBudget, CacheEntryCost (Go counts cap(list), so for list sizes that are not a multiple of 8 KiB its estimate is a little higher)
+DC-294 | ✅ same | differential vs Go; GoStatusCacheTests.GrownList, OutOfOrderFetches
+DC-295 | ✅ same | differential vs Go; GoStatusCacheTests.OutOfOrderFetches
 DC-296 | ✅ same | differential vs Go; TypeMetadataTests.Figure30
 DC-297 | ✅ same | differential vs Go; TypeMetadataTests.Chain
 DC-298 | ✅ same | differential vs Go; TypeMetadataTests.Chain
@@ -320,14 +320,14 @@ DC-331 | ✅ same | differential vs Go; TypeMetadataTests.ValidateClaims
 DC-332 | ✅ same | differential vs Go; TypeMetadataTests.ValidateClaims
 DC-333 | ✅ same | differential vs Go; TypeMetadataTests.ValidateClaims
 DC-334 | ✅ same | differential vs Go; TypeMetadataTests.ValidateClaims
-DC-335 | N/A | metadata that was not loaded cannot be built in .NET (private constructor)
+DC-335 | N/A | re-checked: TypeMetadata is a class with a private constructor, made only by LoadAsync, so unloaded metadata cannot exist
 DC-336 | ✅ same | differential vs Go; TypeMetadataTests.Figure30
 DC-337 | ✅ same | differential vs Go; TypeMetadataTests.ValidateArgumentsAndBudget
 DC-338 | ✅ same | differential vs Go; TypeMetadataTests.NotFoundWithoutRequest
 DC-339 | ✅ same | differential vs Go; TypeMetadataTests.HttpResolver
 DC-340 | ✅ same | differential vs Go; TypeMetadataTests.HttpResolver
 DC-341 | ✅ same | differential vs Go; TypeMetadataTests.HttpResolver
-DC-342 | ⚠️ unverified | cache budget not run against Go; TypeMetadataTests.FullCache
+DC-342 | ✅ same | differential vs Go; same budget script and four random 800-call scripts give the same hits and misses; GoHttpCacheTests.TypeBudget, TypeRandomScript
 DC-343 | ✅ same | differential vs Go; TypeMetadataTests.BlockedAndRedirects
 DC-344 | ✅ same | differential vs Go; TypeMetadataTests.BlockedAndRedirects
 DC-345 | ✅ same | differential vs Go; IssuerMetadataTests.BadEntries
@@ -336,16 +336,16 @@ DC-347 | ✅ same | differential vs Go; TypeMetadataTests.StaticAndChain
 DC-348 | ✅ same | differential vs Go; IssuerMetadataTests.DefaultClientRefusesLoopback
 DC-349 | ✅ same | differential vs Go; IssuerMetadataTests.Addresses (reuses ResolverGuard.IsPublicAddress)
 DC-350 | ✅ same | differential vs Go; IssuerMetadataTests.Addresses (reuses ResolverGuard.IsPublicAddress)
-DC-351 | ⚠️ unverified | environment proxy not run against Go; IssuerMetadataTests.DefaultClientUsesNoProxy
+DC-351 | ✅ same | differential vs Go; proxy variables set on both sides, no connection to the proxy; GoFetchTests.EnvironmentProxyIsNotUsed
 DC-352 | ✅ same | differential vs Go; IssuerMetadataTests.Fetching
 DC-353 | ✅ same | differential vs Go; IssuerMetadataTests.EveryHop, RedirectToHttp
 DC-354 | ✅ same | differential vs Go; IssuerMetadataTests.SecondHopJudgedAgainstFirstUrl
-DC-355 | ⚠️ unverified | error texts not compared; IssuerMetadataTests.Fetching
-DC-356 | ⚠️ unverified | error texts not compared; IssuerMetadataTests.Fetching
+DC-355 | ✅ same | differential vs Go; error texts are now Go's, retrieval prefixes included; GoFetchTests.RefusedUrlText, ServerText, RetrievalText (a cancelled caller still gets OperationCanceledException)
+DC-356 | ✅ same | differential vs Go; Go's *net.OpError text, %.200q; GoFetchTests.CallerClientNetworkText, DefaultClientText, LongHostText (OS texts for rarer socket errors are not Go's)
 DC-357 | ✅ same | differential vs Go; IssuerMetadataTests.RetrievalErrors, JwksUri
 DC-358 | ✅ same | differential vs Go; IssuerMetadataTests.RetrievalErrors
-DC-359 | ⚠️ unverified | gzip response not run against Go; IssuerMetadataTests.Fetching
-DC-360 | ⚠️ unverified | stalled body not run against Go; IssuerMetadataTests.Fetching
+DC-359 | ✅ same | differential vs Go; same bytes over a loopback socket; GoFetchTests.ServerText(gzipsmall, gzipbig)
+DC-360 | ✅ same | differential vs Go; stalled headers, stalled and trickled body; GoFetchTests.ServerText(stallhead, stallbody, trickle)
 DC-361 | ✅ same | differential vs Go; IssuerMetadataTests.Freshness
 DC-362 | ✅ same | differential vs Go; IssuerMetadataTests.Freshness
 DC-363 | ✅ same | differential vs Go; IssuerMetadataTests.Freshness

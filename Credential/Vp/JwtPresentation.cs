@@ -6,6 +6,7 @@ using Pila.CredentialSdk.DidComm.Credential.Common.Jwt;
 using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Vp;
 
@@ -152,7 +153,7 @@ public abstract class TokenPresentation : IPresentation
     }
 
     private protected void CheckTimeClaims(PresentationOptions options) =>
-        JwtClaims.CheckTimeClaims(JsonSerializer.SerializeToElement(Claims), options.Leeway);
+        JwtClaims.CheckTimeClaims(JsonSerializer.SerializeToElement(Claims, GoShape.Deep), options.Leeway);
 
     // Against the signed nonce and aud, so this runs after the signature check.
     private protected void CheckChallengeAndAudience(PresentationOptions options)
@@ -189,7 +190,7 @@ public abstract class TokenPresentation : IPresentation
     {
         try
         {
-            return CredentialHelper.TryParseObject(U.Base64UrlDecode(segment))
+            return CredentialHelper.TryParseObject(U.RawUrlDecode(segment))
                 ?? throw new ArgumentException($"failed to unmarshal {what}: not a JSON object");
         }
         catch (FormatException e)

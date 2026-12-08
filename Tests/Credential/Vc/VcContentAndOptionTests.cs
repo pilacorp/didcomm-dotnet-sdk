@@ -29,7 +29,6 @@ public class VcContentAndOptionTests
             ("type", c => c.Types = []),
             ("issuer", c => c.Issuer = ""),
             ("credentialSubject", c => c.Subject = []),
-            ("credentialSubject", c => c.Subject = [new Subject()]),
         };
         foreach (var (name, remove) in missing)
         {
@@ -38,6 +37,20 @@ public class VcContentAndOptionTests
             Rejects(() => JsonCredential.NewJsonCredential(contents), "credential is missing " + name);
         }
         Assert.False(Doc(Contents()).TryGetProperty("credentialSchema", out _));
+    }
+
+    // As Go: an empty Subject builds a JSON or JWT credential (parsing the JSON one then refuses it), not a JOSE one.
+    [Fact]
+    public void Contents_AnEmptySubjectBuildsAsInGo() // VC-002
+    {
+        var contents = Contents();
+        contents.Subject = [new Subject()];
+        var json = VcFixture.SignedJson(contents);
+        var text = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(json.Serialize());
+        Rejects(() => JsonCredential.ParseJsonCredential(text), "credential is missing credentialSubject");
+        var jwt = (string)VcFixture.SignedJwt(contents).Serialize();
+        JwtCredential.ParseJwtCredential(jwt, VcFixture.WithResolver, CredentialOpts.WithVerifyProof());
+        Assert.ThrowsAny<Exception>(() => JoseCredential.NewJoseCredential(contents, VcFixture.WithResolver));
     }
 
     [Theory] // VC-004, 005

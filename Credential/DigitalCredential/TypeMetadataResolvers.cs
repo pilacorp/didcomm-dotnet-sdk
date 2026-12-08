@@ -120,6 +120,12 @@ public sealed class HttpTypeMetadataResolver : ITypeMetadataResolver
         {
             throw NotFound("the publisher answered 404");
         }
+        catch (FetchException e)
+        {
+            throw e.Wrap("typemeta: fetching the Type Metadata: ", e.NotFollowed
+                ? ": the redirect leaves the origin of the URL requested for a target Config.Redirects does not allow; the publisher must serve it from that origin, or the verifier allows the target with RedirectTo"
+                : "");
+        }
         // A document that matches its integrity never changes; one that fails it is not cached.
         var pinned = key.Item2 != "";
         if (!_noCache && (!pinned || Sri.Check(document, key.Item2) == null))

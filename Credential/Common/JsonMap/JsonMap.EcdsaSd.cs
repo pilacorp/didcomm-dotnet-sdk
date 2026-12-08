@@ -4,6 +4,7 @@ using Org.BouncyCastle.Crypto.Parameters;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.JsonMap;
 
@@ -53,7 +54,7 @@ public partial class JsonMap
             throw new InvalidOperationException("credential has no ecdsa-sd-2023 proof to derive from");
         }
         var (reveal, proofValue) = EcdsaSd.EcdsaSd.DeriveProof(BodyJObject(), proof.ProofValue ?? "", selectivePointers ?? []);
-        var result = System.Text.Json.JsonSerializer.Deserialize<JsonMap>(reveal.ToString(Formatting.None))!;
+        var result = System.Text.Json.JsonSerializer.Deserialize<JsonMap>(reveal.ToString(Formatting.None), GoShape.Deep)!;
         proof.ProofValue = proofValue;
         result[ProofField] = proof.ToMap();
         return result;

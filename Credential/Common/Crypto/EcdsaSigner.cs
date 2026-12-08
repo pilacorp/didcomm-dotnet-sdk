@@ -22,6 +22,11 @@ public static class EcdsaSigner
             // Remove 0x prefix if present
             var privKeyHex = hexPrivateKey.StartsWith("0x") ? hexPrivateKey.Substring(2) : hexPrivateKey;
             var privKeyBytes = Convert.FromHexString(privKeyHex);
+            // Go takes a 32-byte scalar only (go-ethereum ToECDSA); a shorter one is a mistyped key, not a small one.
+            if (privKeyBytes.Length != 32)
+            {
+                throw new ArgumentException("invalid length, need 256 bits");
+            }
 
             // Create secp256k1 curve parameters
             var curve = Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetByName("secp256k1");

@@ -77,7 +77,7 @@ public static class Gzip
     public static string CompressToBase64Url(byte[] data) => U.Base64UrlEncode(Compress(data));
 
     public static byte[] DecompressFromBase64Url(string data, int maxBytes = int.MaxValue) =>
-        Decompress(U.Base64UrlDecode(data), maxBytes);
+        Decompress(U.RawUrlDecode(data), maxBytes);
 
     private static uint Crc32(ReadOnlySpan<byte> data)
     {

@@ -73,7 +73,7 @@ internal static class CredentialHelper
     /// Any value as Dictionary / List / string / long / double / bool / null. Integers stay exact, as the ones a
     /// Go caller puts in the contents do (parsed documents hold float64 there and here).
     /// </summary>
-    public static object? Model(object? value) => FromElement(JsonSerializer.SerializeToElement(value));
+    public static object? Model(object? value) => FromElement(JsonSerializer.SerializeToElement(value, GoShape.Deep));
 
     private static object? FromElement(JsonElement e) => e.ValueKind switch
     {
@@ -99,7 +99,7 @@ internal static class CredentialHelper
     {
         try
         {
-            using var doc = JsonDocument.Parse(json);
+            using var doc = GoShape.ParseDocument(json);
             return doc.RootElement.ValueKind == JsonValueKind.Object ? SdJwtLib.NormalizeObject(doc.RootElement) : null;
         }
         catch (JsonException)
@@ -176,7 +176,8 @@ internal static class CredentialHelper
         if (vcc.ValidUntil != default) vcJson["validUntil"] = FormatTime(vcc.ValidUntil);
 
         var data = ToData((Dictionary<string, object?>)Model(vcJson)!);
-        RequireCredentialProperties(data);
+        // As Go at build time: a subject that was given counts even when it serializes to {} (parsing refuses it).
+        RequireCredentialProperties(data, subjectGiven: vcc.Subject.Count > 0);
         return data;
     }
 
@@ -238,10 +239,11 @@ internal static class CredentialHelper
     }
 
     /// <summary>@context, type, issuer and credentialSubject present and non-empty; values are not judged.</summary>
-    public static void RequireCredentialProperties(IReadOnlyDictionary<string, object> credential)
+    public static void RequireCredentialProperties(IReadOnlyDictionary<string, object> credential, bool subjectGiven = false)
     {
         foreach (var name in RequiredProperties)
         {
+            if (subjectGiven && name == "credentialSubject") continue;
             var empty = !credential.TryGetValue(name, out var value) || value switch
             {
                 null => true,
@@ -399,8 +401,8 @@ internal static class CredentialHelper
             default:
                 // Non-JSON CLR values (List<string>, string[], JToken, DateTime, ...) canonicalize as their JSON.
                 var element = value is JToken token
-                    ? JsonSerializer.Deserialize<JsonElement>(token.ToString(Newtonsoft.Json.Formatting.None))
-                    : JsonSerializer.SerializeToElement(value);
+                    ? JsonSerializer.Deserialize<JsonElement>(token.ToString(Newtonsoft.Json.Formatting.None), GoShape.Deep)
+                    : JsonSerializer.SerializeToElement(value, GoShape.Deep);
                 return ConvertToJsonLdCompatible(element, legacyStringScalars);
         }
     }

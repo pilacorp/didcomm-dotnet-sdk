@@ -6,8 +6,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Json.Schema;
+using Pila.CredentialSdk.DidComm.Credential.Common.CredentialStatus;
 using Pila.CredentialSdk.DidComm.Credential.Common.Processor;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
+using Pila.CredentialSdk.DidComm.Credential.DigitalCredential;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Schema;
 
@@ -21,13 +23,16 @@ public static class CredentialSchemaValidator
 
     /// <summary>
     /// Throws unless every schema accepts the whole credential. <paramref name="loadSchema"/> supplies the schema
-    /// bytes for an id; without it the id is fetched over http(s) with the @context loader's limits (public
-    /// addresses only, 1 MiB, 10 s). Unlike Go, local files are never read.
+    /// bytes for an id. Without it the id is loaded by reference as Go does (gojsonschema): an http or https URL on
+    /// any host, private ones included, or <c>file://</c> with an absolute path, and so is every <c>$ref</c>. The
+    /// credential therefore chooses what is read: for untrusted credentials pass a loader
+    /// (<c>CredentialOpts.WithSchemaLoader</c>) that serves only the schemas you trust. A <c>$ref</c> in a loader's
+    /// schema reaches public http(s) addresses only, never a file.
     /// </summary>
     public static void Validate(IReadOnlyDictionary<string, object> credential, Func<string, byte[]>? loadSchema = null)
     {
         ArgumentNullException.ThrowIfNull(credential);
-        var instance = JsonSerializer.SerializeToElement(credential);
+        var instance = JsonSerializer.SerializeToElement(credential, GoShape.Deep);
         foreach (var name in Required)
         {
             if (!instance.TryGetProperty(name, out var value) || IsEmpty(value))
@@ -58,8 +63,16 @@ public static class CredentialSchemaValidator
     private static void Validate(JsonElement instance, string id, Func<string, byte[]>? loadSchema)
     {
         EvaluationResults results;
+        // Once a file has been read, no message repeats anything of a schema.
+        var readFile = false;
         try
         {
+            var options = new EvaluationOptions
+            {
+                EvaluateAs = SpecVersion.Draft7,
+                RequireFormatValidation = true,
+                OutputFormat = OutputFormat.List,
+            };
             JsonSchema schema;
             if (loadSchema != null)
             {
@@ -69,35 +82,91 @@ public static class CredentialSchemaValidator
                     throw new InvalidOperationException("failed to load schema via custom loader: schema is empty");
                 }
                 schema = Parse(Encoding.UTF8.GetString(bytes));
+                options.SchemaRegistry.Fetch = uri => FetchPublic(uri);
             }
             else
             {
-                schema = Fetch(new Uri(id, UriKind.Absolute));
+                schema = ByReference(id, options, ref readFile);
+                options.SchemaRegistry.Fetch = uri => Parse(ReadReference(uri.AbsoluteUri, ref readFile));
             }
-            var options = new EvaluationOptions
-            {
-                EvaluateAs = SpecVersion.Draft7,
-                RequireFormatValidation = true,
-                OutputFormat = OutputFormat.List,
-            };
-            options.SchemaRegistry.Fetch = uri => Fetch(uri);
-            results = schema.Evaluate(JsonSerializer.SerializeToNode(instance), options);
+            results = schema.Evaluate(JsonSerializer.SerializeToNode(instance, GoShape.Deep), options);
         }
-        // FormatException and OverflowException: a number beyond decimal, which the library reads numbers into.
+        catch (Exception) when (readFile)
+        {
+            throw new InvalidOperationException("failed to validate schema: a schema read from a file could not be used");
+        }
+        // FormatException and ArithmeticException: a number beyond decimal, which the library reads numbers into.
         catch (Exception e) when (e is JsonException or UriFormatException or JsonSchemaException or ArgumentException
-                                      or FormatException or OverflowException or Newtonsoft.Json.JsonException)
+                                      or FormatException or ArithmeticException or Newtonsoft.Json.JsonException)
         {
             throw new InvalidOperationException($"failed to validate schema: {e.Message}", e);
         }
         if (!results.IsValid)
         {
+            if (readFile) throw new InvalidOperationException("credential validation failed");
             var errors = results.Details.Where(d => d.Errors != null)
                 .SelectMany(d => d.Errors!.Select(error => $"{d.InstanceLocation}: {error.Value}"));
             throw new InvalidOperationException("credential validation failed: " + string.Join("; ", errors));
         }
     }
 
-    private static JsonSchema Fetch(Uri uri)
+    // The whole document, or what the JSON pointer in its fragment names (any other fragment is ignored).
+    private static JsonSchema ByReference(string reference, EvaluationOptions options, ref bool readFile)
+    {
+        var schema = Parse(ReadReference(reference, ref readFile));
+        var cut = reference.IndexOf('#');
+        if (!Uri.TryCreate(cut < 0 ? reference : reference[..cut], UriKind.Absolute, out var baseUri)) return schema;
+        schema.BaseUri = baseUri; // a relative $ref is read from beside the schema
+        if (cut < 0 || !Uri.UnescapeDataString(reference[(cut + 1)..]).StartsWith('/')) return schema;
+        options.SchemaRegistry.Register(schema);
+        return JsonSchema.FromText(new JsonObject { ["$ref"] = schema.BaseUri.AbsoluteUri + reference[cut..] }.ToJsonString());
+    }
+
+    private const int MaxSchemaBytes = 16 << 20;
+
+    // gojsonschema NewReferenceLoader: a URL with scheme and host (only http(s) can be fetched), or file:// with an
+    // absolute path. Go has no size limit and no timeout.
+    private static string ReadReference(string reference, ref bool readFile)
+    {
+        var parts = Url.Parse(reference) ?? throw Unloadable("the id is not a URL");
+        var text = reference.Split('#')[0];
+        var rest = text[(text.IndexOf(':') + 1)..];
+        var file = parts.Scheme == "file";
+        if (file ? !rest.StartsWith("//", StringComparison.Ordinal) || !parts.Path.StartsWith('/') : parts.Host == "")
+        {
+            throw Unloadable("the reference must be canonical: an http(s) URL, or file:// with an absolute path");
+        }
+        try
+        {
+            if (file)
+            {
+                readFile = true;
+                using var stream = File.OpenRead(FilePath(rest[2..]));
+                return Encoding.UTF8.GetString(StatusListClient.ReadBounded(stream, MaxSchemaBytes, "schema"));
+            }
+            if (parts.Scheme is not ("http" or "https")) throw Unloadable($"unsupported protocol scheme '{parts.Scheme}'");
+            using var cts = new CancellationTokenSource(GoHttp.DefaultClient.Timeout);
+            using var response = GoHttp.GetAsync(GoHttp.DefaultClient, new Uri(text), cts.Token).GetAwaiter().GetResult();
+            if (response.StatusCode != HttpStatusCode.OK) throw Unloadable($"response status is {(int)response.StatusCode}");
+            using var body = response.Content.ReadAsStream(cts.Token);
+            return Encoding.UTF8.GetString(StatusListClient.ReadBounded(body, MaxSchemaBytes, "schema"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or HttpRequestException
+                                      or OperationCanceledException or ArgumentException or UriFormatException)
+        {
+            throw Unloadable(e.Message);
+        }
+    }
+
+    private static InvalidOperationException Unloadable(string why) => new($"failed to validate schema: {why}");
+
+    // Go url.QueryUnescape of the URL text after file://, so "+" is a space unless it was written %2B.
+    private static string FilePath(string written) =>
+        written.All(c => char.IsAsciiLetterOrDigit(c) || "-_.~$&+,/:;=@!'()*[]%?".Contains(c))
+            ? Uri.UnescapeDataString(written.Replace('+', ' '))
+            : Uri.UnescapeDataString(written).Replace('+', ' ');
+
+    private static JsonSchema FetchPublic(Uri uri)
     {
         try
         {
@@ -111,7 +180,10 @@ public static class CredentialSchemaValidator
 
     private static JsonSchema Parse(string text)
     {
-        var node = JsonNode.Parse(text);
+        // Go json.Decoder: the first value is read and what follows it is ignored; a repeated member takes the last.
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { MaxDepth = GoShape.MaxDepth });
+        using var document = JsonDocument.ParseValue(ref reader);
+        var node = GoShape.LastWins(document.RootElement);
         // gojsonschema picks no dialect from $schema; every schema is read the draft 4-7 way.
         (node as JsonObject)?.Remove("$schema");
         AsGoReadsIt(node);
@@ -144,9 +216,17 @@ public static class CredentialSchemaValidator
         {
             throw new InvalidOperationException("failed to validate schema: multipleOf must be strictly greater than 0");
         }
-        if (o["type"] is JsonArray types && types.Select(t => t?.ToJsonString()).Distinct().Count() != types.Count)
+        foreach (var name in new[] { "type", "enum", "required" })
         {
-            throw new InvalidOperationException("failed to validate schema: type is duplicated");
+            if (o[name] is JsonArray items && items.Select(t => t?.ToJsonString()).Distinct().Count() != items.Count)
+            {
+                throw new InvalidOperationException($"failed to validate schema: {name} is duplicated");
+            }
+        }
+        // gojsonschema puts no constraint on an empty list here; the library refuses it or matches nothing.
+        foreach (var name in new[] { "allOf", "anyOf", "oneOf", "enum", "type" })
+        {
+            if (o[name] is JsonArray { Count: 0 }) o.Remove(name);
         }
         if (o["format"] is JsonValue f && f.TryGetValue<string>(out var format))
         {

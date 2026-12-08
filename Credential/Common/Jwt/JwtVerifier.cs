@@ -86,7 +86,7 @@ public static class JwtVerifier
         byte[] signature;
         try
         {
-            signature = Base64UrlDecode(parts[2]);
+            signature = RawUrlDecode(parts[2]);
         }
         catch (FormatException ex)
         {
@@ -290,7 +290,7 @@ public static class JwtVerifier
     // --- misc ---------------------------------------------------------------
 
     private static string? JwtIssuedAt(Dictionary<string, JsonElement> body) =>
-        JwtClaims.NumericClaim(JsonSerializer.SerializeToElement(body), "iat") is { } seconds
+        JwtClaims.NumericClaim(JsonSerializer.SerializeToElement(body, GoShape.Deep), "iat") is { } seconds
             ? Rfc3339.FormatUtcSeconds(DateTimeOffset.FromUnixTimeSeconds(seconds))
             : null;
 
@@ -298,8 +298,9 @@ public static class JwtVerifier
     {
         try
         {
-            var bytes = Base64UrlDecode(b64);
-            var members = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(bytes)
+            var bytes = RawUrlDecode(b64);
+            using var document = GoShape.ParseDocument(bytes);
+            var members = document.RootElement.Clone().Deserialize<Dictionary<string, JsonElement>>(GoShape.Deep)
                 ?? throw new InvalidOperationException($"invalid {what}: empty JSON");
             // Go decodes into float64 and refuses a number that does not fit, wherever it is.
             if (!members.Values.All(FitsFloat64))

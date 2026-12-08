@@ -156,7 +156,7 @@ public static class DidRegistry
             AbiValue.Uint8(req.DidType),
             AbiValue.Bytes32(docHash),
             AbiValue.Bytes32(capId),
-            AbiValue.Uint8((byte)sig.V),
+            AbiValue.Uint8(LowByte(sig.V)),
             AbiValue.Bytes32(Hex.Pad32(sig.R)),
             AbiValue.Bytes32(Hex.Pad32(sig.S)));
     }
@@ -173,7 +173,7 @@ public static class DidRegistry
             AbiValue.Address(req.DidAddress),
             AbiValue.Bytes32(docHash),
             AbiValue.Bytes32(capId),
-            AbiValue.Uint8((byte)sig.V),
+            AbiValue.Uint8(LowByte(sig.V)),
             AbiValue.Bytes32(Hex.Pad32(sig.R)),
             AbiValue.Bytes32(Hex.Pad32(sig.S)));
     }
@@ -188,6 +188,9 @@ public static class DidRegistry
     }
 
     private static InvalidOperationException Invalid(string detail) => new("invalid request: " + detail);
+
+    // Go uint8(V.Uint64()): the low byte of the magnitude.
+    private static byte LowByte(System.Numerics.BigInteger v) => (byte)(System.Numerics.BigInteger.Abs(v) & 0xff);
 
     private static IssuerSignature Required(IssuerSignature? sig) => sig ?? throw Invalid("issuer signature V, R, S are required");
 

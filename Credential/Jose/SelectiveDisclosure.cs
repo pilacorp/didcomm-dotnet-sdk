@@ -24,6 +24,10 @@ public sealed record ConcealOptions
     public int MinDigests { get; init; }
     /// <summary>Pad objects only, so array indexes stay as issued.</summary>
     public bool NoArrayDecoys { get; init; }
+
+    // Test seams: with the random bytes and decoy positions Go drew, the output is Go's byte for byte.
+    internal Func<int, byte[]> Random { get; init; } = RandomNumberGenerator.GetBytes;
+    internal Func<int, int> Position { get; init; } = RandomNumberGenerator.GetInt32;
 }
 
 /// <summary>
@@ -95,9 +99,13 @@ public static partial class SelectiveDisclosure
     /// <summary>The path as a JSON-like array, e.g. ["nationalities",0].</summary>
     public static string FormatPath(IReadOnlyList<object?> path) => "[" + string.Join(",", path.Select(el => el switch
     {
-        string s => JoseException.Quote(s),
+        string s => JoseException.GoQuote(s),
         int i => i.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        _ => el?.GetType().Name ?? "null",
+        // Go's %T of the types a decoded path can hold.
+        null => "<nil>",
+        double => "float64",
+        bool => "bool",
+        _ => el.GetType().Name,
     })) + "]";
 
     private static bool IsValidPath(IReadOnlyList<object?>? path) =>
@@ -174,7 +182,7 @@ public static partial class SelectiveDisclosure
             Lookup(payload, p.Take(p.Count - 1), out var parent);
             Lookup(parent, new[] { p[^1] }, out var value);
             value = Finish(value, options);
-            var salt = JoseJson.EncodeSegment(RandomNumberGenerator.GetBytes(16));
+            var salt = JoseJson.EncodeSegment(options.Random(16));
             var name = p[^1] as string;
             var items = name != null ? new List<object?> { salt, name, value } : new List<object?> { salt, value };
             var encoded = JoseJson.EncodeSegment(JoseJson.Encode(items));
@@ -214,7 +222,7 @@ public static partial class SelectiveDisclosure
         {
             foreach (var key in obj.Keys.Where(k => k != SdKey).ToList()) obj[key] = Finish(obj[key], options);
             var digests = obj.TryGetValue(SdKey, out var sd) ? (List<string>)sd! : new List<string>();
-            while (digests.Count < options.MinDigests) digests.Add(Decoy());
+            while (digests.Count < options.MinDigests) digests.Add(Decoy(options));
             if (digests.Count == 0) return obj;
             digests.Sort(StringComparer.Ordinal);
             obj[SdKey] = digests.Cast<object?>().ToList();
@@ -228,7 +236,7 @@ public static partial class SelectiveDisclosure
                 else list[i] = Finish(list[i], options);
             }
             for (; !options.NoArrayDecoys && placeholders < options.MinDigests; placeholders++)
-                list.Insert(RandomNumberGenerator.GetInt32(list.Count + 1), new ArrayDigest(Decoy()));
+                list.Insert(options.Position(list.Count + 1), new ArrayDigest(Decoy(options)));
             for (var i = 0; i < list.Count; i++)
             {
                 if (list[i] is ArrayDigest d) list[i] = new Dictionary<string, object?> { [Ellipsis] = d.Digest };
@@ -237,7 +245,7 @@ public static partial class SelectiveDisclosure
         return value;
     }
 
-    private static string Decoy() => JoseJson.EncodeSegment(SHA256.HashData(RandomNumberGenerator.GetBytes(16)));
+    private static string Decoy(ConcealOptions options) => JoseJson.EncodeSegment(SHA256.HashData(options.Random(16)));
 
     // A deep copy through JSON, so any encodable value works and the caller's map is never touched.
     internal static Dictionary<string, object?> CopyClaims(IDictionary<string, object?>? claims)

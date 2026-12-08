@@ -110,6 +110,21 @@ public class EcdsaSdTests
         Assert.Equal(exp["baseProofValue"]!.Value<string>(), got);
     }
 
+    // ---- Phase 6: parsing the published base proofValue and writing it again gives the same bytes (Go Phase6).
+
+    [Fact]
+    public void BaseProofValue_ParsesAndReserializesToTheSameBytes()
+    {
+        var value = Expected()["baseProofValue"]!.Value<string>()!;
+        const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        var parsed = typeof(Sd).GetMethod("ParseBaseProofValue", any)!.Invoke(null, [value])!;
+        object Field(string name) => parsed.GetType().GetField(name)!.GetValue(parsed)!;
+        var again = typeof(Sd).GetMethod("SerializeBaseProofValue", any)!.Invoke(null,
+            [Field("BaseSignature"), Field("PublicKey"), Field("HMACKey"), Field("Signatures"), Field("MandatoryPointers")]);
+        Assert.Equal(value, again);
+        Assert.StartsWith("u2V0A", value); // header d9 5d 00
+    }
+
     // ---- Phase 7: derived proof value byte-exact (Appendix B)
 
     [Fact]

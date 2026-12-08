@@ -232,7 +232,17 @@ public static class JoseJson
             case JsonElement element:
                 WriteRaw(b, element);
                 break;
-            case JsonNode node:
+            // A node is walked, not ToJsonString'ed: that escapes non-ASCII and replaces bytes that are not UTF-8.
+            case JsonObject node:
+                WriteNode(b, node, depth);
+                break;
+            case JsonValue node when node.TryGetValue<JsonElement>(out var parsed):
+                WriteRaw(b, parsed);
+                break;
+            case JsonValue node when node.TryGetValue<string>(out var text):
+                WriteString(b, text);
+                break;
+            case JsonValue node:
                 using (var doc = JsonDocument.Parse(node.ToJsonString())) WriteRaw(b, doc.RootElement);
                 break;
             case byte[] bytes:
@@ -266,6 +276,29 @@ public static class JoseJson
             default:
                 throw Invalid("unencodable type " + value.GetType().Name);
         }
+    }
+
+    // In the node's own order, as Go keeps a json.RawMessage.
+    private static void WriteNode(StringBuilder b, JsonObject node, int depth)
+    {
+        b.Append('{');
+        try
+        {
+            var first = true;
+            foreach (var (name, child) in node)
+            {
+                if (!first) b.Append(',');
+                first = false;
+                WriteString(b, name);
+                b.Append(':');
+                Write(b, child, depth + 1);
+            }
+        }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException)
+        {
+            throw Invalid("a JSON object holds a name twice or one that is not UTF-8");
+        }
+        b.Append('}');
     }
 
     private static void WriteDouble(StringBuilder b, double d)
@@ -309,7 +342,11 @@ public static class JoseJson
     {
         try
         {
-            if (element.ValueKind == JsonValueKind.String) element.GetString();
+            // Only a string that shows U+FFFD can be at fault; GetString also throws on an escaped lone surrogate.
+            if (element.ValueKind == JsonValueKind.String)
+            {
+                if (element.GetRawText().Contains('\uFFFD')) element.GetString();
+            }
             else if (element.ValueKind == JsonValueKind.Array)
                 foreach (var item in element.EnumerateArray()) CheckRawUtf8(item);
             else if (element.ValueKind == JsonValueKind.Object)

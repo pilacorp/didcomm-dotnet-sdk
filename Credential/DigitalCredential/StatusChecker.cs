@@ -36,8 +36,8 @@ public sealed class StatusChecker : IStatusChecker
     private readonly TimeSpan _maxAge;
     private readonly string[]? _algs;
     private readonly FreshCache<(string Iss, string Uri), StatusList> _cache;
-    // Decoding a list costs up to 16 MiB each.
-    private readonly SemaphoreSlim _decodes = new(4);
+    /// <summary>Decoding a list costs up to 16 MiB each. Internal so tests can hold the slots.</summary>
+    internal SemaphoreSlim Decodes { get; } = new(4);
 
     internal Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UtcNow;
 
@@ -81,7 +81,15 @@ public sealed class StatusChecker : IStatusChecker
     private async Task<StatusList> LoadAsync((string Iss, string Uri) key, long index, CancellationToken cancellationToken)
     {
         var fetched = Now();
-        var (body, _) = await SafeHttp.GetAsync(_client, key.Uri, ["application/statuslist+jwt"], _limits, cancellationToken).ConfigureAwait(false);
+        byte[] body;
+        try
+        {
+            (body, _) = await SafeHttp.GetAsync(_client, key.Uri, ["application/statuslist+jwt"], _limits, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FetchException e)
+        {
+            throw e.Wrap("statuslist: ");
+        }
         var token = Encoding.UTF8.GetString(body);
         var header = Jws.UnverifiedHeader(token);
         if (!header.TypIs("statuslist+jwt")) throw new StatusListException(StatusListError.TokenType, "token typ is not statuslist+jwt");
@@ -100,7 +108,7 @@ public sealed class StatusChecker : IStatusChecker
         var tc = CheckClaims(claims, key.Iss, key.Uri, Now());
         CheckAge(tc.Iat, Now());
 
-        await _decodes.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await Decodes.WaitAsync(cancellationToken).ConfigureAwait(false);
         StatusList list;
         try
         {
@@ -110,7 +118,7 @@ public sealed class StatusChecker : IStatusChecker
         }
         finally
         {
-            _decodes.Release();
+            Decodes.Release();
         }
         var now = Now();
         Jwt.CheckExpNbf(claims, now, _skew);

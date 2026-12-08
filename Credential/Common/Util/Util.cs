@@ -89,12 +89,12 @@ public static class Util
     /// Splits JSON object into provided fields and rest.
     /// </summary>
     public static (Dictionary<string, object> fields, Dictionary<string, object> rest) SplitJsonObj(
-        Dictionary<string, object> json, params string[] fields)
+        Dictionary<string, object>? json, params string[] fields)
     {
         var fieldsMap = new Dictionary<string, object>();
         var rest = new Dictionary<string, object>();
 
-        foreach (var kvp in json)
+        foreach (var kvp in json ?? []) // a null map reads as empty, like Go's nil map
         {
             if (fields.Contains(kvp.Key))
             {
@@ -112,10 +112,10 @@ public static class Util
     /// <summary>
     /// Creates a shallow copy of a JSON object.
     /// </summary>
-    public static Dictionary<string, object> ShallowCopyObj(Dictionary<string, object> json)
+    public static Dictionary<string, object> ShallowCopyObj(Dictionary<string, object>? json)
     {
         var result = new Dictionary<string, object>();
-        foreach (var kvp in json)
+        foreach (var kvp in json ?? [])
         {
             result[kvp.Key] = kvp.Value;
         }
@@ -125,7 +125,7 @@ public static class Util
     /// <summary>
     /// Copies all fields except fields with given names.
     /// </summary>
-    public static Dictionary<string, object> CopyExcept(Dictionary<string, object> json, params string[] fields)
+    public static Dictionary<string, object> CopyExcept(Dictionary<string, object>? json, params string[] fields)
     {
         var newJson = ShallowCopyObj(json);
         foreach (var field in fields)
@@ -138,12 +138,12 @@ public static class Util
     /// <summary>
     /// Selects the fields with given names; a missing one comes out as null.
     /// </summary>
-    public static Dictionary<string, object> Select(Dictionary<string, object> json, params string[] fields)
+    public static Dictionary<string, object> Select(Dictionary<string, object>? json, params string[] fields)
     {
         var newJson = new Dictionary<string, object>();
         foreach (var field in fields)
         {
-            newJson[field] = json.GetValueOrDefault(field)!;
+            newJson[field] = json?.GetValueOrDefault(field)!;
         }
         return newJson;
     }
@@ -157,9 +157,9 @@ public static class Util
         {
             byte[] bytes => bytes,
             string str => System.Text.Encoding.UTF8.GetBytes(str),
-            _ => JsonSerializer.SerializeToUtf8Bytes(v),
+            _ => JsonSerializer.SerializeToUtf8Bytes(v, GoShape.Deep),
         };
-        return JsonSerializer.Deserialize<Dictionary<string, object>>(json);
+        return JsonSerializer.Deserialize<Dictionary<string, object>>(json, GoShape.Deep);
     }
 
     /// <summary>The map of <paramref name="v"/> plus every custom field whose name it does not already have.</summary>
@@ -187,7 +187,7 @@ public static class Util
     public static byte[] MarshalWithCustomFields(object? v, Dictionary<string, object>? customFields) =>
         GoMarshal(MergeCustomFields(v, customFields));
 
-    private static readonly JsonSerializerOptions AnyCase = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions AnyCase = new() { PropertyNameCaseInsensitive = true, MaxDepth = GoShape.Deep.MaxDepth };
 
     /// <summary>
     /// Reads <paramref name="data"/> as <typeparamref name="T"/> (names match in any case, as Go) and puts into
@@ -196,7 +196,7 @@ public static class Util
     public static T? UnmarshalWithCustomFields<T>(byte[] data, Dictionary<string, object> customFields)
     {
         var value = JsonSerializer.Deserialize<T>(data, AnyCase);
-        var known = ToMap(JsonSerializer.SerializeToElement(value));
+        var known = ToMap(JsonSerializer.SerializeToElement(value, GoShape.Deep));
         foreach (var (key, field) in ToMap(data) ?? [])
         {
             if (known?.ContainsKey(key) != true)
@@ -244,7 +244,7 @@ public static class Util
             or float or double or decimal => value,
         System.Collections.IDictionary map => map.Keys.Cast<string>().ToDictionary(k => k, k => Plain(map[k])),
         System.Collections.IList list => list.Cast<object?>().Select(Plain).ToList(),
-        _ => Plain(JsonSerializer.SerializeToElement(value)),
+        _ => Plain(JsonSerializer.SerializeToElement(value, GoShape.Deep)),
     };
 
     /// <summary>
@@ -254,6 +254,21 @@ public static class Util
     {
         var base64 = Convert.ToBase64String(input);
         return base64.Replace('+', '-').Replace('/', '_').TrimEnd('=');
+    }
+
+    /// <summary>
+    /// Go base64.RawURLEncoding, as v1.14.1 reads credential JWTs, SD-JWT disclosures, JWK members, status lists and
+    /// JWE parts: unpadded base64url; line breaks are skipped and unused trailing bits ignored, so one byte string has
+    /// several spellings. Throws <see cref="FormatException"/>.
+    /// </summary>
+    public static byte[] RawUrlDecode(string input)
+    {
+        input = input.Replace("\r", "").Replace("\n", "");
+        if (input.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_')) || input.Length % 4 == 1)
+        {
+            throw new FormatException("illegal base64url data");
+        }
+        return Convert.FromBase64String(input.Replace('-', '+').Replace('_', '/').PadRight((input.Length + 3) / 4 * 4, '='));
     }
 
     /// <summary>

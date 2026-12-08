@@ -5,6 +5,7 @@ using Newtonsoft.Json.Linq;
 using Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
 using Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd;
+using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
 using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using static Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
@@ -14,6 +15,17 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.JsonMap;
 // JsonWebSignature2020 and JwtProof2020. Neither signs created, proofPurpose or verificationMethod.
 public partial class JsonMap
 {
+    /// <summary>
+    /// Adds a JsonWebSignature2020 proof with the algorithm the signer declares, RS256 when it declares none
+    /// (Go AddJWSProof).
+    /// </summary>
+    public void AddJwsProof(ISignerProvider signer, string verificationMethod, string proofPurpose)
+    {
+        ArgumentNullException.ThrowIfNull(signer);
+        var alg = SignerProvider.AlgorithmOf(signer);
+        AddJwsProof(signer.Sign, verificationMethod, proofPurpose, alg.Length == 0 ? "RS256" : alg);
+    }
+
     /// <summary>
     /// Adds a JsonWebSignature2020 proof (low-level; the VC and VP APIs only verify it). <paramref name="sign"/>
     /// receives the signing input hashed with <paramref name="alg"/>'s SHA and returns the raw signature.

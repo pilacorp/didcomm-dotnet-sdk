@@ -774,15 +774,21 @@ public static class EcdsaSd
         w.WriteEndArray();
     }
 
-    // As Go decodes into a slice: null is empty, and the length may be indefinite.
-    private static List<T> ReadList<T>(CborReader r, Func<T> item)
+    // As Go's decoder reads into a byte string, number or slice: tags are skipped, null is the empty value and a
+    // length may be indefinite.
+    private static T ReadValue<T>(CborReader r, Func<T> read, T ifNull)
+    {
+        while (r.PeekState() == CborReaderState.Tag) r.ReadTag();
+        if (r.PeekState() != CborReaderState.Null) return read();
+        r.ReadNull();
+        return ifNull;
+    }
+
+    private static byte[] ReadBytes(CborReader r) => ReadValue(r, r.ReadByteString, []);
+
+    private static List<T> ReadList<T>(CborReader r, Func<T> item) => ReadValue(r, () =>
     {
         var list = new List<T>();
-        if (r.PeekState() == CborReaderState.Null)
-        {
-            r.ReadNull();
-            return list;
-        }
         r.ReadStartArray();
         while (r.PeekState() != CborReaderState.EndArray)
         {
@@ -790,7 +796,7 @@ public static class EcdsaSd
         }
         r.ReadEndArray();
         return list;
-    }
+    }, new List<T>());
 
     private static BaseProof ParseBaseProofValue(string proofValue)
     {
@@ -800,18 +806,18 @@ public static class EcdsaSd
         }
         var r = new CborReader(cbor, CborConformanceMode.Lax);
         var n = r.ReadStartArray();
-        if (n != 5)
+        if (n is not (5 or null)) // null: indefinite length, which Go reads; ReadEndArray refuses a sixth item
         {
             throw new InvalidOperationException($"ecdsasd: base proof value: want 5 elements, got {n}");
         }
         var bp = new BaseProof
         {
-            BaseSignature = r.ReadByteString(),
-            PublicKey = r.ReadByteString(),
-            HMACKey = r.ReadByteString()
+            BaseSignature = ReadBytes(r),
+            PublicKey = ReadBytes(r),
+            HMACKey = ReadBytes(r)
         };
-        bp.Signatures = ReadList(r, r.ReadByteString);
-        bp.MandatoryPointers = ReadList(r, r.ReadTextString).ToArray();
+        bp.Signatures = ReadList(r, () => ReadBytes(r));
+        bp.MandatoryPointers = ReadList(r, () => ReadValue(r, r.ReadTextString, "")).ToArray();
         r.ReadEndArray();
         RequireNoTrailingBytes(r);
         return bp;
@@ -850,28 +856,32 @@ public static class EcdsaSd
         }
         var r = new CborReader(cbor, CborConformanceMode.Lax);
         var n = r.ReadStartArray();
-        if (n != 5)
+        if (n is not (5 or null)) // null: indefinite length, which Go reads; ReadEndArray refuses a sixth item
         {
             throw new InvalidOperationException($"ecdsasd: derived proof value: want 5 elements, got {n}");
         }
         var dp = new DerivedProof
         {
-            BaseSignature = r.ReadByteString(),
-            PublicKey = r.ReadByteString()
+            BaseSignature = ReadBytes(r),
+            PublicKey = ReadBytes(r)
         };
-        dp.Signatures = ReadList(r, r.ReadByteString);
+        dp.Signatures = ReadList(r, () => ReadBytes(r));
 
-        var mapN = r.ReadStartMap();
-        var compressed = new Dictionary<ulong, byte[]>();
-        for (int i = 0; i < mapN; i++)
+        var compressed = ReadValue(r, () =>
         {
-            var k = r.ReadUInt64();
-            compressed[k] = r.ReadByteString();
-        }
-        r.ReadEndMap();
+            var map = new Dictionary<ulong, byte[]>();
+            r.ReadStartMap();
+            while (r.PeekState() != CborReaderState.EndMap)
+            {
+                var k = ReadValue(r, r.ReadUInt64, 0UL);
+                map[k] = ReadBytes(r);
+            }
+            r.ReadEndMap();
+            return map;
+        }, new Dictionary<ulong, byte[]>());
         dp.LabelMap = DecompressLabelMap(compressed);
 
-        dp.MandatoryIndexes = ReadList(r, () => (int)r.ReadUInt64());
+        dp.MandatoryIndexes = ReadList(r, () => (int)ReadValue(r, r.ReadUInt64, 0UL));
         r.ReadEndArray();
         RequireNoTrailingBytes(r);
         return dp;

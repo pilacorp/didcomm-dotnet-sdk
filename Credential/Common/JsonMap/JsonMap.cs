@@ -39,8 +39,8 @@ public partial class JsonMap : Dictionary<string, object>
 
     public Dictionary<string, object> ToMap()
     {
-        var json = JsonSerializer.Serialize(this);
-        return JsonSerializer.Deserialize<Dictionary<string, object>>(json)
+        var json = JsonSerializer.Serialize(this, GoShape.Deep);
+        return JsonSerializer.Deserialize<Dictionary<string, object>>(json, GoShape.Deep)
             ?? throw new InvalidOperationException("Failed to unmarshal JSONMap");
     }
 
@@ -417,11 +417,11 @@ public partial class JsonMap : Dictionary<string, object>
     private Dictionary<string, object?> Nullable() => this.ToDictionary(kv => kv.Key, kv => (object?)kv.Value);
 
     private static JsonElement ToElement(object value) =>
-        value is JsonElement e ? e : JsonSerializer.SerializeToElement(value);
+        value is JsonElement e ? e : JsonSerializer.SerializeToElement(value, GoShape.Deep);
 
     // Dates stay strings (Newtonsoft's default would rewrite them).
     private static JObject ToJObject(Dictionary<string, object> map) =>
-        (JObject)SdJsonLd.ParseJson(JsonSerializer.Serialize(map));
+        (JObject)SdJsonLd.ParseJson(JsonSerializer.Serialize(map, GoShape.Deep));
 
     private JObject BodyJObject()
     {
