@@ -82,4 +82,24 @@ public class ReviewFollowUpTests
             Assert.True(new BigInteger(1, sig[32..64]).CompareTo(n.ShiftRight(1)) <= 0, "high S");
         }
     }
+
+    [Fact]
+    public void EcdsaSdBaseSignature_AcceptsGoEthereum65ByteForm()
+    {
+        var priv = new string('7', 64);
+        var digest = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("base"));
+        var sig65 = EcdsaSigner.Sign(digest, priv); // R||S||V
+        Assert.Equal(65, sig65.Length);
+        var pub = EcdsaRawVerifier.PublicKeyFromHex(
+            Convert.ToHexString(new Org.BouncyCastle.Crypto.Parameters.ECPublicKeyParameters("EC",
+                Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetByName("secp256k1").G.Multiply(new BigInteger(priv, 16)),
+                new Org.BouncyCastle.Crypto.Parameters.ECDomainParameters(Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetByName("secp256k1"))).Q.GetEncoded(true)),
+            "secp256k1");
+        Assert.True(EcdsaRawVerifier.Verify(pub, digest, sig65));
+        Assert.True(EcdsaRawVerifier.Verify(pub, digest, sig65[..64]));
+        var bad = (byte[])sig65.Clone();
+        bad[3] ^= 1;
+        Assert.False(EcdsaRawVerifier.Verify(pub, digest, bad));
+        Assert.False(EcdsaRawVerifier.Verify(pub, digest, sig65.Concat(new byte[] { 0 }).ToArray()));
+    }
 }
