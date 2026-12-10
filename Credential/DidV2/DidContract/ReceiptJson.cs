@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DidV2.DidContract;
 
@@ -52,7 +53,7 @@ internal static class ReceiptJson
         JsonElement? found = null;
         foreach (var p in obj.EnumerateObject())
         {
-            if (string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)) found = p.Value;
+            if (GoShape.EqualFold(p.Name, name)) found = p.Value;
         }
         return found is { ValueKind: JsonValueKind.Null } ? null : found;
     }

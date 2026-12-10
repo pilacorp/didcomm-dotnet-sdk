@@ -203,8 +203,102 @@ public class VerifyTests
         await Rejects(Code.AudienceMismatch, aud, Opts with { CredentialAudience = "other" });
         await Verify(aud, Opts with { CredentialAudience = "me" });
 
-        foreach (var iat in new[] { "\"x\"", "true", "null", "{}", (T + 1_000_000).ToString() })
-            await Verify(Token(Plain($",\"iat\":{iat}")), Opts);
+        // A future iat verifies unless the verifier asks (RFC 7519 §4.1.6 sets no rule); go main TestVerifyIATNotANumericDate.
+        await Verify(Token(Plain($",\"iat\":{T + 1_000_000}")), Opts);
+        foreach (var iat in new[] { "\"x\"", "\"1700000000\"", "true", "null", "{}", "[]", "1e400", "-5e999" })
+            await Rejects(Code.Malformed, Token(Plain($",\"iat\":{iat}")), Opts);
+        await Verify(Token(Plain(",\"iat\":-5")), Opts);
+    }
+
+    // go main TestVerifyFutureIAT: now is T, the skew 1 minute by default.
+    [Fact]
+    public async Task RejectFutureIat()
+    {
+        var reject = Opts with { RejectFutureIat = true };
+        var noSkew = reject with { ClockSkew = TimeSpan.Zero };
+        string Iat(long iat) => Token(Plain($",\"iat\":{iat}"));
+        await Verify(Iat(T + 31536000), Opts);
+        await Verify(Iat(T - 100000), reject);
+        await Verify(Iat(T), reject);
+        await Verify(Iat(T + 60), reject);
+        await Rejects(Code.NotYetValid, Iat(T + 61), reject);
+        await Rejects(Code.NotYetValid, Iat(T + 31536000), reject);
+        await Verify(Iat(T), noSkew);
+        await Rejects(Code.NotYetValid, Iat(T + 1), noSkew);
+        await Rejects(Code.NotYetValid, Iat(long.MaxValue / 1000), reject);
+
+        // A disclosed iat counts; a concealed one that stays hidden has nothing to compare.
+        var concealed = (await Issue(Request(new() { ["iat"] = T + 61 }, Paths(P("iat"))))).Serialize();
+        await Rejects(Code.NotYetValid, concealed, reject);
+        await Verify(concealed.Split('~')[0] + "~", reject);
+    }
+
+    // go main TestVerifyIATCheckGetsIAT.
+    [Fact]
+    public async Task IatCheckGetsIat()
+    {
+        var issuedAt = DateTimeOffset.FromUnixTimeSeconds(T - 100);
+        var concealed = (await Issue(Request(new() { ["iat"] = T - 100 }, Paths(P("iat"))))).Serialize();
+        var cases = new (string Token, DateTimeOffset? Want)[]
+        {
+            (Token(Plain($",\"iat\":{T - 100}")), issuedAt),
+            (Token(Plain()), null),
+            (concealed, issuedAt),
+            (concealed.Split('~')[0] + "~", null),
+        };
+        foreach (var (token, want) in cases)
+        {
+            var calls = 0;
+            DateTimeOffset? got = default;
+            await Verify(token, Opts with { IatCheck = (iat, _) => { calls++; got = iat; return Task.CompletedTask; } });
+            Assert.Equal(1, calls);
+            Assert.Equal(want, got);
+        }
+    }
+
+    // go main TestVerifyIATCheckErrors: what the function throws decides the class of the error.
+    [Fact]
+    public async Task IatCheckErrors()
+    {
+        var token = Token(Plain($",\"iat\":{T - 100}"));
+        const string Refused = "ISSUED_AFTER_ANCHOR";
+        var chain = new IOException("the chain did not answer");
+        VerifyOptions Throws(Exception e) => Opts with { IatCheck = (_, _) => throw e };
+
+        await Verify(token, Opts with { IatCheck = (_, _) => Task.CompletedTask });
+        var refused = await Assert.ThrowsAsync<DigitalCredentialException>(() => Verify(token, Throws(new DigitalCredentialException(Refused, "no"))));
+        Assert.Equal(Refused, refused.Code);
+        var wrapped = new InvalidOperationException("rule", new DigitalCredentialException(Refused, "no"));
+        Assert.Equal(Refused, (await Assert.ThrowsAsync<DigitalCredentialException>(() => Verify(token, Throws(wrapped)))).Code);
+        var failed = await Rejects(Code.IatCheckFailed, token, Throws(chain));
+        Assert.Same(chain, failed.InnerException);
+        // An async failure counts the same.
+        await Rejects(Code.IatCheckFailed, token, Opts with { IatCheck = async (_, _) => { await Task.Yield(); throw chain; } });
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Task Run(Exception e) => DcCredential.Parse(token).VerifyAsync(Issuers, Throws(e), cancelled.Token);
+        Assert.Equal(Refused, (await Assert.ThrowsAsync<DigitalCredentialException>(() => Run(new DigitalCredentialException(Refused, "no")))).Code);
+        var ended = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(chain));
+        Assert.Same(chain, ended.InnerException);
+    }
+
+    // go main TestVerifyIATCheckOrder: nothing the token settles reaches the function, and a refusal costs no status fetch.
+    [Fact]
+    public async Task IatCheckOrder()
+    {
+        var calls = 0;
+        var status = new Status(_ => 0);
+        var options = Opts with
+        {
+            StatusChecker = status,
+            IatCheck = (_, _) => { calls++; throw new DigitalCredentialException("ISSUED_AFTER_ANCHOR", "no"); },
+        };
+        await Rejects(Code.Expired, Token(Plain($",\"exp\":{T - 1000}")), options);
+        Assert.Equal(0, calls);
+        await Rejects("ISSUED_AFTER_ANCHOR", Token(Plain(StatusJson("0"))), options);
+        Assert.Equal(1, calls);
+        Assert.Empty(status.Asked);
     }
 
     [Fact] // DC-102..105

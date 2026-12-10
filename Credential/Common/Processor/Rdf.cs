@@ -437,13 +437,24 @@ internal sealed class JsonLdToRdf
             }
             if (datatype == Rdf + "JSON")
             {
+                // json-gold canonicalizes the text of a string and the marshalled form of an object; an array, null or
+                // anything else has no text. What it cannot canonicalize it does not refuse: the literal says so
+                // (node.go), and that is what the lenient form (Hash(), legacy proofs) has to sign. Strict refuses.
                 var json = value.Type switch
                 {
                     JTokenType.String => (string)value!,
                     JTokenType.Object => value.ToString(Formatting.None),
+                    _ when !_strict => "",
                     _ => throw new InvalidOperationException("malformed JSON-LD input: unsupported @json value"),
                 };
-                return new Term(TermKind.Literal, Encoding.UTF8.GetString(Rfc8785.Transform(json)), datatype);
+                try
+                {
+                    return new Term(TermKind.Literal, Encoding.UTF8.GetString(Rfc8785.Transform(json)), datatype);
+                }
+                catch (InvalidOperationException e) when (!_strict)
+                {
+                    return new Term(TermKind.Literal, "JSON Canonicalization error " + e.Message, datatype);
+                }
             }
             return new Term(TermKind.Literal, Text(value), datatype ?? Xsd + "string");
         }
@@ -481,7 +492,7 @@ internal sealed class JsonLdToRdf
         return head;
     }
 
-    private static readonly Regex CanonicalDoubleRe = new(@"(\d)0*E\+?(-)?0*(\d)");
+    private static readonly Regex CanonicalDoubleRe = new(@"([0-9])0*E\+?(-)?0*([0-9])");
 
     // json-gold GetCanonicalDouble: %1.15E with the mantissa's trailing zeros, "+" and exponent padding removed.
     private static string CanonicalDouble(double d) =>

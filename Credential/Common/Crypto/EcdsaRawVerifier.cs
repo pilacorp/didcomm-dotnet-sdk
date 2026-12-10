@@ -38,8 +38,8 @@ public static class EcdsaRawVerifier
         signature.Length == 64 && Verify(publicKey, digest32, signature);
 
     /// <summary>
-    /// Go crypto.ECDSAVerifySignature: a hex signature of 64 or 65 bytes over a ready digest, on the key's
-    /// curve. Bad hex or length throws; a mismatch is false.
+    /// Go crypto.ECDSAVerifySignature: a hex signature of 64 or 65 bytes (v: 0, 1, 27 or 28) over a ready digest,
+    /// on the key's curve. Bad hex, length or recovery byte throws; a mismatch is false.
     /// </summary>
     public static bool VerifyHex(ECPublicKeyParameters publicKey, string signatureHex, byte[] digest)
     {
@@ -48,6 +48,12 @@ public static class EcdsaRawVerifier
         if (signature.Length is not (64 or 65))
         {
             throw new InvalidOperationException($"invalid signature length: got {signature.Length}, want 64 or 65 bytes");
+        }
+        // Go #236: v must be a real recovery id, or one signature has 252 more spellings.
+        if (signature.Length == 65 && signature[64] is not (0 or 1 or 27 or 28))
+        {
+            throw new InvalidOperationException(
+                $"invalid signature recovery byte: got {signature[64]}, want 0, 1, 27 or 28");
         }
         var verifier = new ECDsaSigner();
         verifier.Init(false, publicKey);

@@ -58,6 +58,24 @@ internal sealed class GoShape
     /// </summary>
     public static JsonDocument ParseDocument(ReadOnlySpan<byte> utf8) => Parse(Encoding.UTF8.GetString(utf8), MaxDepth);
 
+    /// <summary>
+    /// encoding/json's member-name match for a field with an ASCII name: ASCII letters in any case, and also U+017F
+    /// (long s) as s and U+212A (Kelvin sign) as k, which Go's simple case folding maps to ASCII. OrdinalIgnoreCase
+    /// folds neither, and folds nothing else to ASCII that Go does not.
+    /// </summary>
+    public static bool EqualFold(string member, string field)
+    {
+        if (member.Length != field.Length) return false;
+        for (var i = 0; i < member.Length; i++)
+        {
+            var c = member[i] switch { '\u017f' => 's', '\u212a' => 'k', var x => x };
+            var f = field[i];
+            if (c == f) continue;
+            if (!(c < 128 && f < 128 && char.IsAsciiLetter(c) && char.IsAsciiLetter(f) && (c | 0x20) == (f | 0x20))) return false;
+        }
+        return true;
+    }
+
     private JsonNode? Into(JsonNode? current, JsonElement e)
     {
         if (e.ValueKind == JsonValueKind.Null) return _kind is Kind.String or Kind.Struct ? current : null;
@@ -78,7 +96,7 @@ internal sealed class GoShape
                 var obj = current as JsonObject ?? new JsonObject();
                 foreach (var member in e.EnumerateObject())
                 {
-                    var (name, shape) = Array.Find(_fields, f => f.Name.Equals(member.Name, StringComparison.OrdinalIgnoreCase));
+                    var (name, shape) = Array.Find(_fields, f => EqualFold(member.Name, f.Name));
                     if (name == null) continue;
                     var before = obj[name];
                     obj.Remove(name);

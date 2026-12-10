@@ -115,7 +115,9 @@ public class CanonicalizerGoParityTests
         JsonSerializer.Deserialize<Dictionary<string, object?>>(json)!;
 
     private static string Canon(Dictionary<string, object?> doc, bool legacy) =>
-        Encoding.UTF8.GetString(Canonicalizer.CanonicalizeWithoutProof(doc, legacy));
+        Encoding.UTF8.GetString(legacy
+            ? Canonicalizer.CanonicalizeDocument(doc) // Go CanonicalizeDocument, the lenient Hash() path
+            : Canonicalizer.CanonicalizeWithoutProof(doc));
 
     [Fact]
     public void Library_Numbers_MatchGo() => Assert.Equal(NumbersLibrary, Canon(Dict(NumbersJson), false));
@@ -201,7 +203,11 @@ public class CanonicalizerGoParityTests
         var e = Assert.Throws<InvalidOperationException>(() => Canon(Dict(UndefinedTermJson), false));
         Assert.Contains("absolute IRI", e.Message);
 
-        // Go CanonicalizeDocument output: age silently dropped.
+        // Go CanonicalizeDocumentLossless (legacy hex, JsonWebSignature2020) refuses it as well.
+        e = Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeDocument(Dict(UndefinedTermJson), lossless: true));
+        Assert.Contains("absolute IRI", e.Message);
+
+        // Go CanonicalizeDocument output (Hash(), anchored digests): age silently dropped.
         Assert.Equal("""
             <urn:uuid:1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://www.w3.org/2018/credentials#VerifiableCredential> .
             <urn:uuid:1> <https://www.w3.org/2018/credentials#credentialSubject> <did:example:subject> .
@@ -220,9 +226,9 @@ public class CanonicalizerGoParityTests
             """;
         var e = Assert.Throws<InvalidOperationException>(() => Canon(Dict(json), false));
         Assert.Contains("UndefinedType", e.Message);
-        e = Assert.Throws<InvalidOperationException>(() => SdJsonLd.CanonicalizeWithIdMap(JObject.Parse(json)));
+        e = Assert.Throws<InvalidOperationException>(() => SdJsonLd.CanonicalizeWithIdMap(SdJsonLd.ParseJson(json)));
         Assert.Contains("UndefinedType", e.Message);
-        Assert.Throws<InvalidOperationException>(() => SdJsonLd.ExpandJsonLd(JObject.Parse(json)));
+        Assert.Throws<InvalidOperationException>(() => SdJsonLd.ExpandJsonLd(SdJsonLd.ParseJson(json)));
     }
 
     [Theory]
@@ -237,7 +243,7 @@ public class CanonicalizerGoParityTests
             """;
         var e = Assert.Throws<InvalidOperationException>(() => Canon(Dict(json), false));
         Assert.Contains("not an absolute IRI", e.Message);
-        Assert.Throws<InvalidOperationException>(() => SdJsonLd.CanonicalizeWithIdMap(JObject.Parse(json)));
+        Assert.Throws<InvalidOperationException>(() => SdJsonLd.CanonicalizeWithIdMap(SdJsonLd.ParseJson(json)));
     }
 
     [Fact]

@@ -22,11 +22,13 @@ public class EcdsaSdTests
     private static readonly string VectorsDir =
         Path.Combine(AppContext.BaseDirectory, "Credential", "Common", "EcdsaSd", "vectors");
 
+    // DateParseHandling.None: the public ecdsa-sd entry points refuse a JObject whose dates Newtonsoft already rewrote.
+    private static JObject Parse(string json) => (JObject)SdJsonLd.ParseJson(json);
     private static string Read(string name) => File.ReadAllText(Path.Combine(VectorsDir, name));
-    private static JObject Cred() => JObject.Parse(Read("credential.json"));
-    private static JObject Expected() => JObject.Parse(Read("expected.json"));
-    private static JObject Keys() => JObject.Parse(Read("keys.json"));
-    private static JObject Pointers() => JObject.Parse(Read("pointers.json"));
+    private static JObject Cred() => Parse(Read("credential.json"));
+    private static JObject Expected() => Parse(Read("expected.json"));
+    private static JObject Keys() => Parse(Read("keys.json"));
+    private static JObject Pointers() => Parse(Read("pointers.json"));
 
     private static string[] MandatoryPointers() =>
         Pointers()["mandatoryPointers"]!.Select(t => t.Value<string>()!).ToArray();
@@ -83,7 +85,7 @@ public class EcdsaSdTests
         var (revealDoc, _) = global::Pila.CredentialSdk.DidComm.Credential.Common.EcdsaSd.EcdsaSd
             .DeriveProof(Cred(), exp["baseProofValue"]!.Value<string>()!, SelectivePointers());
 
-        var want = JObject.Parse(Read("reveal.json"));
+        var want = Parse(Read("reveal.json"));
         Assert.True(JToken.DeepEquals(want, revealDoc),
             $"reveal doc mismatch:\n--- got ---\n{revealDoc}\n--- want ---\n{want}");
     }
@@ -278,7 +280,7 @@ public class EcdsaSdTests
     [Fact]
     public void SelectJsonLd_KeepsNullArrayItems()
     {
-        var document = JObject.Parse("{\"list\":[\"a\",null,\"b\"]}");
+        var document = Parse("{\"list\":[\"a\",null,\"b\"]}");
         foreach (var (pointer, want) in new[] { ("/list", "[\"a\",null,\"b\"]"), ("/list/1", "[null]"), ("/list/2", "[\"b\"]") })
             Assert.Equal(want, Sd.SelectJsonLd(document, new[] { pointer })!["list"]!.ToString(Newtonsoft.Json.Formatting.None));
     }
@@ -287,7 +289,7 @@ public class EcdsaSdTests
     [Fact]
     public void SelectJsonLd_FillsAHoleALaterPointerReaches()
     {
-        var document = JObject.Parse("{\"a\":[{\"y\":\"Y0\",\"secret\":\"s0\"},{\"x\":\"X1\",\"secret\":\"s1\"}]}");
+        var document = Parse("{\"a\":[{\"y\":\"Y0\",\"secret\":\"s0\"},{\"x\":\"X1\",\"secret\":\"s1\"}]}");
         foreach (var pointers in new[] { new[] { "/a/0/y", "/a/1/x" }, new[] { "/a/1/x", "/a/0/y" } })
             Assert.Equal("[{\"y\":\"Y0\"},{\"x\":\"X1\"}]", Sd.SelectJsonLd(document, pointers)!["a"]!.ToString(Newtonsoft.Json.Formatting.None));
     }
@@ -367,7 +369,7 @@ public class EcdsaSdTests
     [Fact]
     public void VerifyProof_DerivedProof_ThroughJsonMap()
     {
-        var reveal = JObject.Parse(Read("reveal.json"));
+        var reveal = Parse(Read("reveal.json"));
         var derivedPv = Expected()["derived"]!["derivedProofValue"]!.Value<string>()!;
         var map = MapWith(reveal, derivedPv);
         Assert.True(map.VerifyProof(W3CIssuerResolver()));
@@ -401,7 +403,7 @@ public class EcdsaSdTests
     [Fact]
     public void VerifyProof_DerivedProof_TamperedRevealDoc_Fails()
     {
-        var reveal = JObject.Parse(Read("reveal.json"));
+        var reveal = Parse(Read("reveal.json"));
         // Flip a revealed, non-mandatory statement: the ephemeral-key signature must no longer match.
         reveal["credentialSubject"]!["name"] = "Tampered Name";
         var derivedPv = Expected()["derived"]!["derivedProofValue"]!.Value<string>()!;

@@ -116,7 +116,7 @@ public sealed class ContextTerms
         var i = iri.IndexOf(':');
         var prefix = i < 0 ? iri : iri[..i];
         var suffix = i < 0 ? "" : iri[(i + 1)..];
-        if (iri.StartsWith('@') || prefix == "_" || suffix.StartsWith("//")) return "";
+        if (iri.StartsWith('@') || prefix == "_" || suffix.StartsWith("//", StringComparison.Ordinal)) return "";
         return prefix;
     }
 

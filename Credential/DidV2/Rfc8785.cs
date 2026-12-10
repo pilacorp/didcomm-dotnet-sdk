@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
+using System.Numerics;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DidV2;
 
@@ -12,10 +12,6 @@ namespace Pila.CredentialSdk.DidComm.Credential.DidV2;
 /// </summary>
 public sealed class Rfc8785
 {
-    // ponytail: Go's ParseFloat also takes hex floats ("0x1p-2") and digit underscores ("1_000"); those are
-    // rejected here. Go's json.Marshal never writes them, so only direct Transform callers can see the gap.
-    private static readonly Regex Number = new(@"\A[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\z",
-        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking); // linear on long digit runs
     private const string AsciiEscapes = "\\\"bfnrt";
     private const string BinaryEscapes = "\\\"\b\f\n\r\t";
     // Go has no depth cap (its goroutine stack grows to 1 GB); Go documents nest at most 10000 deep. Input
@@ -77,6 +73,9 @@ public sealed class Rfc8785
         return max;
     }
 
+    /// <summary>Why <paramref name="json"/> is no JSON object when it did not parse as one: too deep (Go accepts that), or not one.</summary>
+    internal static string WhyNotAnObject(byte[] json) => MaxNesting(json) > Common.Util.GoShape.MaxDepth ? "nesting too deep" : "not a JSON object";
+
     private static InvalidOperationException Fail(string msg) => new(msg);
 
     private byte[] Run()
@@ -137,9 +136,9 @@ public sealed class Rfc8785
         int start = _i;
         for (int k = 0; k < 4; k++) NextChar();
         var hex = Encoding.ASCII.GetString(_d, start, 4);
-        if (!int.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var v))
-            throw Fail("invalid \\u escape: " + hex);
-        return v;
+        // Go strconv.ParseUint(hex, 16, 64): hex digits only, no sign, prefix or underscore.
+        if (!hex.All(Uri.IsHexDigit)) throw Fail($"strconv.ParseUint: parsing {Quote(hex)}: invalid syntax");
+        return int.Parse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
     }
 
     private byte[] ParseElement()
@@ -238,9 +237,7 @@ public sealed class Rfc8785
         if (token.Length == 0) throw Fail("Missing argument");
         var value = token.ToString();
         if (value is "true" or "false" or "null") return Encoding.ASCII.GetBytes(value);
-        if (!Number.IsMatch(value)) throw Fail("invalid JSON value: " + value);
-        var n = double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
-        return Encoding.ASCII.GetBytes(NumberToJson(n));
+        return Encoding.ASCII.GetBytes(NumberToJson(ParseFloat(value)));
     }
 
     private byte[] ParseArray()
@@ -274,8 +271,8 @@ public sealed class Rfc8785
             next = true;
             ScanFor('"');
             var name = ParseQuotedString();
-            // Sorted on UTF-16 code units; invalid UTF-8 decodes to U+FFFD exactly as Go's []rune conversion.
-            var sort = Encoding.UTF8.GetString(name);
+            // Sorted on UTF-16 code units, after Go's []rune conversion: each invalid byte is a U+FFFD of its own.
+            var sort = SortKey(name);
             ScanFor(':');
             var value = ParseElement();
             int at = members.Count;
@@ -302,11 +299,191 @@ public sealed class Rfc8785
         return o.ToArray();
     }
 
+    private static string SortKey(byte[] utf8)
+    {
+        var key = new StringBuilder(utf8.Length);
+        for (var i = 0; i < utf8.Length;)
+        {
+            if (Rune.DecodeFromUtf8(utf8.AsSpan(i), out var rune, out var used) == System.Buffers.OperationStatus.Done)
+            {
+                key.Append(rune.ToString());
+                i += used;
+            }
+            else
+            {
+                key.Append('\uFFFD');
+                i++;
+            }
+        }
+        return key.ToString();
+    }
+
+    // strconv.Quote of the ASCII text a canonicalizer error can carry.
+    private static string Quote(string s)
+    {
+        var q = new StringBuilder("\"");
+        foreach (var c in s)
+        {
+            q.Append(c switch
+            {
+                '"' => "\\\"",
+                '\\' => "\\\\",
+                '\a' => "\\a",
+                '\b' => "\\b",
+                '\f' => "\\f",
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\t' => "\\t",
+                '\v' => "\\v",
+                < ' ' or '\x7f' => $"\\x{(int)c:x2}",
+                _ => c.ToString(),
+            });
+        }
+        return q.Append('"').ToString();
+    }
+
+    /// <summary>
+    /// Go strconv.ParseFloat(s, 64): decimal and hexadecimal floats (underscores as Go's syntax allows them),
+    /// "inf", "infinity" and "nan". Errors carry Go's text, which json-gold writes into a literal.
+    /// </summary>
+    private static double ParseFloat(string s)
+    {
+        InvalidOperationException Bad(string why) => Fail($"strconv.ParseFloat: parsing {Quote(s)}: {why}");
+        if (Special(s) is var (special, length))
+        {
+            return length == s.Length ? special : throw Bad("invalid syntax");
+        }
+
+        var i = 0;
+        var negative = s.Length > 0 && s[0] == '-';
+        if (s.Length > 0 && s[0] is '+' or '-') i++;
+        var hex = i + 2 < s.Length && s[i] == '0' && char.ToLowerInvariant(s[i + 1]) == 'x';
+        if (hex) i += 2;
+        var mantissa = new StringBuilder();
+        int dot = -1, digits = 0;
+        var underscores = false;
+        for (; i < s.Length; i++)
+        {
+            var c = s[i];
+            if (c == '_') underscores = true;
+            else if (c == '.' && dot < 0) dot = digits;
+            else if (c is >= '0' and <= '9' || (hex && char.ToLowerInvariant(c) is >= 'a' and <= 'f'))
+            {
+                mantissa.Append(c);
+                digits++;
+            }
+            else break;
+        }
+        if (digits == 0) throw Bad("invalid syntax");
+        if (dot < 0) dot = digits;
+        var exponent = 0;
+        BigInteger e10 = 0;
+        if (i < s.Length && char.ToLowerInvariant(s[i]) == (hex ? 'p' : 'e'))
+        {
+            i++;
+            var esign = 1;
+            if (i < s.Length && s[i] is '+' or '-')
+            {
+                esign = s[i] == '-' ? -1 : 1;
+                i++;
+            }
+            if (i >= s.Length || s[i] < '0' || s[i] > '9') throw Bad("invalid syntax");
+            for (; i < s.Length && (s[i] is >= '0' and <= '9' || s[i] == '_'); i++)
+            {
+                if (s[i] == '_') underscores = true;
+                else if (exponent < 10000) exponent = exponent * 10 + (s[i] - '0');
+            }
+            exponent *= esign;
+        }
+        else if (hex) throw Bad("invalid syntax"); // a hexadecimal mantissa needs its p exponent
+        if (underscores && !UnderscoreOk(s[..i]) || i != s.Length) throw Bad("invalid syntax");
+
+        double value;
+        var text = mantissa.ToString();
+        if (!hex)
+        {
+            value = double.Parse(text.Insert(dot, ".") + "E" + exponent.ToString(CultureInfo.InvariantCulture),
+                NumberStyles.Float, CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            // mantissa x 2^(exponent - 4 x fraction digits), exactly, then one correct rounding.
+            var m = BigInteger.Parse("0" + text, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+            var shift = exponent - 4 * (digits - dot);
+            value = m.IsZero ? 0
+                : Math.Abs(shift) > 20000 ? (shift > 0 ? double.PositiveInfinity : 0)
+                : m.GetBitLength() <= 53 ? Math.ScaleB((double)m, shift) // double.Parse of 700+ digits drops the smallest subnormal
+                : shift >= 0 ? double.Parse((m << shift).ToString(), CultureInfo.InvariantCulture)
+                : double.Parse((m * BigInteger.Pow(5, -shift)).ToString() + "E" + shift.ToString(CultureInfo.InvariantCulture),
+                    NumberStyles.Float, CultureInfo.InvariantCulture);
+        }
+        if (double.IsInfinity(value)) throw Bad("value out of range");
+        return negative ? -value : value;
+    }
+
+    // Go strconv special: an optionally signed "inf" or "infinity", or "nan"; how much of s it read.
+    private static (double Value, int Length)? Special(string s)
+    {
+        if (s.Length == 0) return null;
+        var signed = s[0] is '+' or '-';
+        var rest = signed ? s[1..] : s;
+        if (signed || s[0] is 'i' or 'I')
+        {
+            var n = CommonPrefixIgnoreCase(rest, "infinity");
+            if (n is > 3 and < 8) n = 3;
+            return n is 3 or 8 ? (s[0] == '-' ? double.NegativeInfinity : double.PositiveInfinity, (signed ? 1 : 0) + n) : null;
+        }
+        return s[0] is 'n' or 'N' && CommonPrefixIgnoreCase(s, "nan") == 3 ? (double.NaN, 3) : null;
+    }
+
+    private static int CommonPrefixIgnoreCase(string s, string prefix)
+    {
+        var n = 0;
+        while (n < s.Length && n < prefix.Length && char.ToLowerInvariant(s[n]) == prefix[n]) n++;
+        return n;
+    }
+
+    // Go strconv.underscoreOK: underscores only between digits, or after a base prefix.
+    private static bool UnderscoreOk(string s)
+    {
+        var saw = '^';
+        var i = 0;
+        if (s.Length >= 1 && s[0] is '-' or '+') s = s[1..];
+        var hex = false;
+        if (s.Length >= 2 && s[0] == '0' && char.ToLowerInvariant(s[1]) is 'b' or 'o' or 'x')
+        {
+            i = 2;
+            saw = '0';
+            hex = char.ToLowerInvariant(s[1]) == 'x';
+        }
+        for (; i < s.Length; i++)
+        {
+            if (s[i] is >= '0' and <= '9' || (hex && char.ToLowerInvariant(s[i]) is >= 'a' and <= 'f'))
+            {
+                saw = '0';
+                continue;
+            }
+            if (s[i] == '_')
+            {
+                if (saw != '0') return false;
+                saw = '_';
+                continue;
+            }
+            if (saw == '_') return false;
+            saw = '!';
+        }
+        return saw != '_';
+    }
+
     /// <summary>ES6 Number-to-string, as Go's NumberToJSON: shortest digits, 'f' form in [1e-6, 1e21).</summary>
     public static string NumberToJson(double v)
     {
         if (double.IsNaN(v) || double.IsInfinity(v))
-            throw Fail("Invalid JSON number: " + BitConverter.DoubleToInt64Bits(v).ToString("x", CultureInfo.InvariantCulture));
+        {
+            // Go's math.NaN() is 0x7FF8000000000001; .NET's NaN has another sign and payload.
+            var bits = double.IsNaN(v) ? 0x7FF8000000000001L : BitConverter.DoubleToInt64Bits(v);
+            throw Fail("Invalid JSON number: " + bits.ToString("x", CultureInfo.InvariantCulture));
+        }
         if (v == 0) return "0";
         var sign = v < 0 ? "-" : "";
         var a = Math.Abs(v);

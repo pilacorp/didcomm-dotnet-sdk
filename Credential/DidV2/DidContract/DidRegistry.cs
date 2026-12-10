@@ -214,8 +214,9 @@ public sealed class DidRegistryContract
         if (cfg.ChainId <= 0) throw new InvalidOperationException("chain ID must be greater than 0, it's required");
         if (cfg.GasLimit == 0) cfg.GasLimit = DidRegistry.DefaultGasLimit;
         _cfg = cfg;
-        // An unusable URL is no error here: transactions are built offline, only the reads need a node.
-        if (Uri.TryCreate(cfg.RpcUrl, UriKind.Absolute, out var url) && url.Scheme is "http" or "https")
+        // An unusable URL is no error here: transactions are built offline, only the reads need a node. As Go's
+        // ethclient.Dial: http(s), ws(s) and IPC; an empty URL is none.
+        if (!string.IsNullOrEmpty(cfg.RpcUrl) && JsonRpcTransport.Supports(cfg.RpcUrl))
         {
             _rpc = new EthRpcClient(cfg.RpcUrl);
         }

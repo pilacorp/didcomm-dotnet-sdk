@@ -177,7 +177,7 @@ Differential audit: both SDKs were fed the same inputs for every behaviour case.
 | VP-142 | ✅ same | VpSignAndVerifyTests.EmbeddedCredentials; GoVpInteropTests |
 | VP-143 | ✅ same | VpSignAndVerifyTests.EmbeddedCredentials; GoVpInteropTests |
 | VP-144 | ✅ same | VpSignAndVerifyTests.EmbeddedCredentials; GoVpInteropTests |
-| VP-145 | ✅ same | VpSignAndVerifyTests.EmbeddedCredentials_GetTheResolverAndLeeway |
+| VP-145 | ✅ same | VpSignAndVerifyTests.EmbeddedCredentials_GetTheResolverAndLeeway; EmbeddedResolverTests (the presentation resolver is always forwarded, so a base URL in the vc options is never read, as Go) |
 | VP-146 | ✅ same | VpSignAndVerifyTests.EmbeddedCredentials_GetTheResolverAndLeeway |
 | VP-147 | ✅ same | VpSignAndVerifyTests.EmbeddedCredentials_GetTheResolverAndLeeway |
 | VP-148 | ✅ same | VpSignAndVerifyTests.EmbeddedCredentials; GoVpInteropTests |

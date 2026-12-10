@@ -49,7 +49,7 @@ public class ReviewParityTests
     public void StatusList_DecodeReadsEncodeOutput_WithUnderscore()
     {
         var lst = StatusList.FromBytes(new byte[] { 0xff, 0xff, 0x00, 0x10 }, 1).Encode();
-        Assert.Equal("eNr7_59BAAAHDQIP", lst);
+        Assert.Equal("eNr6_59BABAAAP__Bw0CDw", lst); // the bytes Go's zlib.BestCompression writes
         Assert.Equal(new byte[] { 0xff, 0xff, 0x00, 0x10 }, StatusList.Decode(lst, 1).Bytes());
     }
 

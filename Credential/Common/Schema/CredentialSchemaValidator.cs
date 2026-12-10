@@ -63,6 +63,7 @@ public static class CredentialSchemaValidator
     private static void Validate(JsonElement instance, string id, Func<string, byte[]>? loadSchema)
     {
         EvaluationResults results;
+        var run = new Run(instance);
         // Once a file has been read, no message repeats anything of a schema.
         var readFile = false;
         try
@@ -81,13 +82,13 @@ public static class CredentialSchemaValidator
                 {
                     throw new InvalidOperationException("failed to load schema via custom loader: schema is empty");
                 }
-                schema = Parse(Encoding.UTF8.GetString(bytes));
-                options.SchemaRegistry.Fetch = uri => FetchPublic(uri);
+                schema = Parse(Encoding.UTF8.GetString(bytes), run, root: true);
+                options.SchemaRegistry.Fetch = uri => FetchPublic(uri, run);
             }
             else
             {
-                schema = ByReference(id, options, ref readFile);
-                options.SchemaRegistry.Fetch = uri => Parse(ReadReference(uri.AbsoluteUri, ref readFile));
+                schema = ByReference(id, options, run, ref readFile);
+                options.SchemaRegistry.Fetch = uri => Parse(ReadReference(uri.AbsoluteUri, ref readFile), run, root: false);
             }
             results = schema.Evaluate(JsonSerializer.SerializeToNode(instance, GoShape.Deep), options);
         }
@@ -111,9 +112,9 @@ public static class CredentialSchemaValidator
     }
 
     // The whole document, or what the JSON pointer in its fragment names (any other fragment is ignored).
-    private static JsonSchema ByReference(string reference, EvaluationOptions options, ref bool readFile)
+    private static JsonSchema ByReference(string reference, EvaluationOptions options, Run run, ref bool readFile)
     {
-        var schema = Parse(ReadReference(reference, ref readFile));
+        var schema = Parse(ReadReference(reference, ref readFile), run, root: true);
         var cut = reference.IndexOf('#');
         if (!Uri.TryCreate(cut < 0 ? reference : reference[..cut], UriKind.Absolute, out var baseUri)) return schema;
         schema.BaseUri = baseUri; // a relative $ref is read from beside the schema
@@ -122,7 +123,11 @@ public static class CredentialSchemaValidator
         return JsonSchema.FromText(new JsonObject { ["$ref"] = schema.BaseUri.AbsoluteUri + reference[cut..] }.ToJsonString());
     }
 
-    private const int MaxSchemaBytes = 16 << 20;
+    /// <summary>
+    /// Largest schema read by reference. Go (gojsonschema) has no limit and no timeout, so neither has the default.
+    /// A schema that comes from a <c>WithSchemaLoader</c> loader is the loader's to bound.
+    /// </summary>
+    public static int MaxSchemaBytes { get; set; } = int.MaxValue;
 
     // gojsonschema NewReferenceLoader: a URL with scheme and host (only http(s) can be fetched), or file:// with an
     // absolute path. Go has no size limit and no timeout.
@@ -145,10 +150,9 @@ public static class CredentialSchemaValidator
                 return Encoding.UTF8.GetString(StatusListClient.ReadBounded(stream, MaxSchemaBytes, "schema"));
             }
             if (parts.Scheme is not ("http" or "https")) throw Unloadable($"unsupported protocol scheme '{parts.Scheme}'");
-            using var cts = new CancellationTokenSource(GoHttp.DefaultClient.Timeout);
-            using var response = GoHttp.GetAsync(GoHttp.DefaultClient, new Uri(text), cts.Token).GetAwaiter().GetResult();
+            using var response = GoHttp.GetAsync(GoHttp.NoTimeoutClient, new Uri(text), default).GetAwaiter().GetResult();
             if (response.StatusCode != HttpStatusCode.OK) throw Unloadable($"response status is {(int)response.StatusCode}");
-            using var body = response.Content.ReadAsStream(cts.Token);
+            using var body = response.Content.ReadAsStream();
             return Encoding.UTF8.GetString(StatusListClient.ReadBounded(body, MaxSchemaBytes, "schema"));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or HttpRequestException
@@ -166,11 +170,11 @@ public static class CredentialSchemaValidator
             ? Uri.UnescapeDataString(written.Replace('+', ' '))
             : Uri.UnescapeDataString(written).Replace('+', ' ');
 
-    private static JsonSchema FetchPublic(Uri uri)
+    private static JsonSchema FetchPublic(Uri uri, Run run)
     {
         try
         {
-            return Parse(ContextFetcher.FetchJson(uri).ToString(Newtonsoft.Json.Formatting.None));
+            return Parse(ContextFetcher.FetchJson(uri).ToString(Newtonsoft.Json.Formatting.None), run, root: false);
         }
         catch (InvalidOperationException e)
         {
@@ -178,31 +182,131 @@ public static class CredentialSchemaValidator
         }
     }
 
-    private static JsonSchema Parse(string text)
+    // What a validation run knows: the instance's strings, which Go's regexps are run against up front (see Rewrite),
+    // and the draft of the root schema, which a schema read through a $ref without a $schema of its own inherits.
+    private sealed class Run
+    {
+        public readonly HashSet<string> Strings = []; // string values and member names: what a pattern can see
+        public readonly HashSet<string> Names = [];   // member names: what a patternProperties key can see
+        public Draft RootDraft = Draft.Hybrid;
+
+        public Run(JsonElement instance) => Collect(instance);
+
+        private void Collect(JsonElement e)
+        {
+            switch (e.ValueKind)
+            {
+                case JsonValueKind.String:
+                    Strings.Add(e.GetString()!);
+                    break;
+                case JsonValueKind.Array:
+                    foreach (var item in e.EnumerateArray()) Collect(item);
+                    break;
+                case JsonValueKind.Object:
+                    foreach (var member in e.EnumerateObject())
+                    {
+                        Names.Add(member.Name);
+                        Strings.Add(member.Name);
+                        Collect(member.Value);
+                    }
+                    break;
+            }
+        }
+    }
+
+    // gojsonschema reads $schema (AutoDetect): draft 4, 6 and 7 differ in keywords and in how exclusiveMinimum is
+    // written; any other value, or none, is its hybrid of all three.
+    private enum Draft { Hybrid, Draft4, Draft6, Draft7 }
+
+    private static JsonSchema Parse(string text, Run run, bool root)
     {
         // Go json.Decoder: the first value is read and what follows it is ignored; a repeated member takes the last.
         var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { MaxDepth = GoShape.MaxDepth });
         using var document = JsonDocument.ParseValue(ref reader);
         var node = GoShape.LastWins(document.RootElement);
-        // gojsonschema picks no dialect from $schema; every schema is read the draft 4-7 way.
+        var draft = DraftOf(node, root ? Draft.Hybrid : run.RootDraft);
+        if (root)
+        {
+            run.RootDraft = draft;
+        }
+        // The library reads $schema as a dialect to fetch; Go has used it for the draft only.
         (node as JsonObject)?.Remove("$schema");
-        AsGoReadsIt(node);
+        AsGoReadsIt(node, draft, run);
         return JsonSchema.FromText(node?.ToJsonString() ?? "null");
     }
 
-    // Draft 4 writes exclusiveMinimum/Maximum as a boolean beside minimum/maximum; later drafts as the bound.
-    // Also refuses the schemas gojsonschema refuses and the library takes, and swaps in gojsonschema's formats.
-    private static void AsGoReadsIt(JsonNode? node)
+    private static Draft DraftOf(JsonNode? node, Draft inherited)
     {
-        if (node is JsonArray array)
+        if (node is not JsonObject o || !o.TryGetPropertyValue("$schema", out var value))
         {
-            foreach (var item in array) AsGoReadsIt(item);
+            return inherited;
         }
+        if (value is not JsonValue v || !v.TryGetValue<string>(out var url))
+        {
+            throw new InvalidOperationException("failed to validate schema: $schema must be of type string");
+        }
+        if (!IsUriReference(url) && !url.Contains('\\'))
+        {
+            throw new InvalidOperationException("failed to validate schema: $schema is not a URL");
+        }
+        // Go compares url.String(): the scheme in lower case, and no "#" after an empty fragment.
+        var canonical = url.EndsWith('#') ? url[..^1] : url;
+        if (Url.Parse(canonical) is { Scheme.Length: > 0 } parts)
+        {
+            canonical = parts.Scheme + canonical[parts.Scheme.Length..];
+        }
+        return canonical switch
+        {
+            "http://json-schema.org/draft-04/schema" => Draft.Draft4,
+            "http://json-schema.org/draft-06/schema" => Draft.Draft6,
+            "http://json-schema.org/draft-07/schema" => Draft.Draft7,
+            _ => inherited,
+        };
+    }
+
+    // Annotations and later drafts' keywords: gojsonschema never looks at them, the library refuses a value of the
+    // wrong type (examples: 5).
+    private static readonly string[] GoIgnores =
+    [
+        "examples", "$comment", "readOnly", "writeOnly", "deprecated", "contentEncoding", "contentMediaType", "contentSchema",
+        "$anchor", "$vocabulary", "$recursiveAnchor", "$recursiveRef", "$dynamicAnchor", "$dynamicRef", "dependentRequired",
+        "dependentSchemas", "minContains", "maxContains", "unevaluatedProperties", "unevaluatedItems", "prefixItems",
+    ];
+
+    // Keywords whose value is one schema, a list of schemas, or a map of schemas (dependencies: or a list of names).
+    private static readonly string[] SchemaKeywords =
+        ["additionalItems", "additionalProperties", "contains", "propertyNames", "not", "if", "then", "else"];
+    private static readonly string[] SchemaListKeywords = ["allOf", "anyOf", "oneOf"];
+    private static readonly string[] SchemaMapKeywords = ["properties", "patternProperties", "definitions", "dependencies"];
+
+    // Draft 4 exclusiveMinimum/Maximum is a boolean beside minimum/maximum; later drafts have the bound itself.
+    // Also: drops what the schema's draft does not know (gojsonschema takes it for an unknown keyword), refuses the
+    // schemas gojsonschema refuses and the library takes, swaps in gojsonschema's formats, and has Go's regexps
+    // decide patterns (see Rewrite). Only places where Go reads a schema are visited.
+    private static void AsGoReadsIt(JsonNode? node, Draft draft, Run run)
+    {
         if (node is not JsonObject o) return;
+        foreach (var name in GoIgnores) o.Remove(name);
+        if (o["$defs"] is not (null or JsonObject)) o.Remove("$defs");
+        if (draft is Draft.Draft4)
+        {
+            foreach (var name in new[] { "const", "contains", "propertyNames", "if", "then", "else", "$id" }) o.Remove(name);
+        }
+        else if (draft is Draft.Draft6)
+        {
+            foreach (var name in new[] { "if", "then", "else" }) o.Remove(name);
+        }
         foreach (var (flag, bound) in new[] { ("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum") })
         {
-            if (o[flag] is JsonValue v && v.TryGetValue<bool>(out var exclusive))
+            if (o[flag] is not { } written) continue;
+            var boolean = written is JsonValue b && b.TryGetValue<bool>(out _);
+            if ((draft is Draft.Draft4 && !boolean) || (draft is Draft.Draft6 or Draft.Draft7 && boolean))
             {
+                throw new InvalidOperationException($"failed to validate schema: invalid type for {flag}");
+            }
+            if (boolean)
+            {
+                var exclusive = written.GetValue<bool>();
                 if (!o.ContainsKey(bound)) throw new InvalidOperationException($"failed to validate schema: {flag} cannot be used without {bound}");
                 o.Remove(flag);
                 if (exclusive && o[bound] is { } limit)
@@ -233,11 +337,84 @@ public static class CredentialSchemaValidator
             if (GoFormats.ContainsKey(format)) o["format"] = FormatPrefix + format;
             else o.Remove("format"); // gojsonschema passes a format it does not know
         }
-        foreach (var (name, child) in o.ToList())
+
+        foreach (var name in SchemaKeywords) Child(o[name], draft, run, boolAllowed: name is "additionalProperties" or "additionalItems");
+        foreach (var name in SchemaListKeywords) Children(o[name], draft, run);
+        if (o["items"] is JsonArray list) Children(list, draft, run); else Child(o["items"], draft, run, boolAllowed: false);
+        foreach (var name in SchemaMapKeywords)
         {
-            if (name is not ("enum" or "const" or "default" or "examples")) AsGoReadsIt(child);
+            if (o[name] is not JsonObject map) continue;
+            foreach (var (_, child) in map.ToList()) Child(child, draft, run, boolAllowed: false); // dependencies: names are skipped
+        }
+        Rewrite(o, run);
+    }
+
+    private static void Children(JsonNode? list, Draft draft, Run run)
+    {
+        if (list is not JsonArray array) return;
+        foreach (var item in array) Child(item, draft, run, boolAllowed: false);
+    }
+
+    private static void Child(JsonNode? child, Draft draft, Run run, bool boolAllowed)
+    {
+        if (child is JsonValue && draft is Draft.Draft4 && !boolAllowed && child.GetValueKind() is JsonValueKind.True or JsonValueKind.False)
+        {
+            throw new InvalidOperationException("failed to validate schema: a schema must be an object");
+        }
+        AsGoReadsIt(child, draft, run);
+    }
+
+    // The library compiles pattern and patternProperties as .NET regexes, which are not Go's: "^[a-z]+$" takes
+    // "abc\n", \pL and (?P<n>x) are errors, lookaheads are not. Go's regexp decides instead, up front: a pattern
+    // becomes an alternation of exactly the instance strings it matches, a patternProperties key the same over the
+    // instance's member names. The instance is all that either can be run against.
+    private static void Rewrite(JsonObject o, Run run)
+    {
+        if (o["pattern"] is JsonValue pv && pv.TryGetValue<string>(out var pattern))
+        {
+            var regex = CompileRegex(pattern);
+            o["pattern"] = Standing(run.Strings, regex);
+        }
+        if (o["patternProperties"] is JsonObject properties)
+        {
+            var rewritten = new JsonObject();
+            foreach (var (key, schema) in properties.ToList())
+            {
+                var regex = CompileRegex(key);
+                properties.Remove(key);
+                // "(?#n)" keeps two patterns that match the same names apart.
+                rewritten.Add(Standing(run.Names, regex) + $"(?#{rewritten.Count})", schema);
+            }
+            o["patternProperties"] = rewritten;
         }
     }
+
+    private static Re2.Compiled CompileRegex(string pattern)
+    {
+        try
+        {
+            return Re2.Compile(pattern);
+        }
+        catch (ArgumentException e)
+        {
+            throw new InvalidOperationException($"failed to validate schema: invalid regex: {e.Message}");
+        }
+    }
+
+    // A .NET regex (the library compiles it with RegexOptions.ECMAScript) that takes exactly the strings of the
+    // universe that Go's regexp takes: all, none, or the shorter of the matches and the misses written out.
+    private static string Standing(HashSet<string> universe, Re2.Compiled regex)
+    {
+        var matches = universe.Where(regex.IsMatch).ToList();
+        if (matches.Count == universe.Count) return "";
+        if (matches.Count == 0) return "(?!)";
+        return matches.Count <= universe.Count - matches.Count
+            ? @"^(?:" + Alternatives(matches) + @")\z"
+            : @"^(?!(?:" + Alternatives(universe.Except(matches)) + @")\z)";
+    }
+
+    private static string Alternatives(IEnumerable<string> strings) => string.Join('|', strings.Select(text =>
+        string.Concat(text.Select(c => char.IsAsciiLetterOrDigit(c) || c == '_' ? c.ToString() : $"\\u{(int)c:X4}"))));
 
     // Registered under a prefix: the library's format registry is global to the process.
     private const string FormatPrefix = "pila-go:";
@@ -281,8 +458,18 @@ public static class CredentialSchemaValidator
     private static bool Match(string s, string pattern) =>
         Regex.IsMatch(s, pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
-    private static bool IsDate(string s) =>
-        DateTime.TryParseExact(s, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+    // Go "2006-01-02": four digit year (0000 is one), two digit month and day, the day in the month.
+    private static bool IsDate(string s)
+    {
+        if (s.Length != 10 || s[4] != '-' || s[7] != '-' || !s.Where((_, i) => i is not (4 or 7)).All(char.IsAsciiDigit))
+        {
+            return false;
+        }
+        int year = int.Parse(s[..4], CultureInfo.InvariantCulture), month = int.Parse(s[5..7], CultureInfo.InvariantCulture);
+        var day = int.Parse(s[8..], CultureInfo.InvariantCulture);
+        var leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        return month is >= 1 and <= 12 && day >= 1 && day <= (month == 2 ? (leap ? 29 : 28) : month is 4 or 6 or 9 or 11 ? 30 : 31);
+    }
 
     // Go layouts "15:04:05" and "15:04:05Z07:00": the hour may be one digit, a fraction may follow the seconds.
     private static bool IsTime(string s) =>
@@ -324,10 +511,10 @@ public static class CredentialSchemaValidator
     {
         try
         {
-            _ = new Regex(s, RegexOptions.NonBacktracking);
+            _ = Re2.Compile(s);
             return true;
         }
-        catch (Exception e) when (e is ArgumentException or NotSupportedException)
+        catch (ArgumentException)
         {
             return false;
         }

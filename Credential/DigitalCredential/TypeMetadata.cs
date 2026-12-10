@@ -149,7 +149,7 @@ public sealed class TypeMetadata
     private static string PathKey(IReadOnlyList<object?> path) => string.Concat(path.Select(el => el switch
     {
         string s => $"s{s.Length}:{s}",
-        int i => $"i{i};",
+        int or long => $"i{el};",
         _ => "n",
     }));
 
@@ -194,8 +194,8 @@ public sealed class TypeMetadata
                 }
                 if (n.Elements == null) return "an array element is selected in a value that is not an array";
                 var elements = all ? n.Elements.Where(e => !e.Hidden).ToList() : n.Elements;
-                if (el is not int index) next.AddRange(elements);
-                else if (index < elements.Count) next.Add(elements[index]);
+                if (el is not (int or long)) next.AddRange(elements);
+                else if (Convert.ToInt64(el) is var index && index < elements.Count) next.Add(elements[(int)index]);
                 else if (claim.Mandatory) return "a mandatory claim is not in the credential";
             }
             selected = next;

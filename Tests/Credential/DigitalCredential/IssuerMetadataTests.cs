@@ -38,6 +38,15 @@ public class IssuerMetadataTests
         }
     }
 
+    // go main TestSelectNoKidManyKeysNamesTheFix: only the issuer can fix a token with no kid, so the text says so.
+    [Fact]
+    public void SelectNoKidManyKeysNamesTheFix()
+    {
+        var two = new[] { new IssuerPublicKey("a", IssuerPublic), new IssuerPublicKey("b", HolderPublic) };
+        var e = Assert.Throws<InvalidOperationException>(() => IssuerKeys.Select(two, new JwsHeader()));
+        Assert.Contains("the issuer must set kid", e.Message);
+    }
+
     private sealed class Answer(Func<IReadOnlyList<IssuerPublicKey>> answer) : IIssuerKeyResolver
     {
         public int Calls;
@@ -64,6 +73,14 @@ public class IssuerMetadataTests
         await Assert.ThrowsAsync<IssuerNotSupportedException>(() => IssuerKeys.Chain(notMine, notMine).GetKeysAsync(Iss));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => IssuerKeys.Chain(never).GetKeysAsync(Iss, new CancellationToken(true)));
         Assert.Equal(0, never.Calls);
+        // go main TestMultiKeepsEachReason; one that gave no reason adds none.
+        var refused = await Assert.ThrowsAsync<IssuerNotSupportedException>(() => IssuerKeys.Chain(
+            new Answer(() => throw new IssuerNotSupportedException("first reason")), new Answer(() => throw new IssuerNotSupportedException("")),
+            new Answer(() => throw new IssuerNotSupportedException("second reason"))).GetKeysAsync(Iss));
+        Assert.Equal("issuerkey: issuer not supported: no resolver accepts this issuer: first reason; second reason", refused.Message);
+        Assert.Equal("issuerkey: issuer not supported: no resolver accepts this issuer",
+            (await Assert.ThrowsAsync<IssuerNotSupportedException>(() => IssuerKeys.Chain(
+                new Answer(() => throw new IssuerNotSupportedException(""))).GetKeysAsync(Iss))).Message);
         Assert.Throws<JoseException>(() => IssuerKeys.Chain());
         Assert.Throws<JoseException>(() => IssuerKeys.Chain(mine, null!));
     }
@@ -595,5 +612,49 @@ public class IssuerMetadataTests
         Assert.True(Uris.StringOrUri("any thing é"));
         Assert.True(Uris.StringOrUri("https:x"));
         Assert.False(Uris.StringOrUri("a b:c"));
+    }
+
+    // netip.ParseAddr(s).Is6() of Go main, each value run through Go (go-main2, go1.26).
+    [Fact] // DC-365..367, review 4853930752
+    public void IPv6IsAsNetipReadsIt()
+    {
+        string[] yes = ["::", "::1", "1::", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7::", "::2:3:4:5:6:7:8", "1::8", "::1.2.3.4", "::1.2.3.0", "::ffff:1.2.3.4", "1:2:3:4:5:6:1.2.3.4", "1::1.2.3.4", "fe80::1%eth0", "fe80::1%25eth0", "::1%a%b", "::1.2.3.4%z", "::0.0.0.0", "1:2:3:4:5:6:7:8%z", "1:2:3:4:5:6:7::%z", "A:B:C:D:E:F::", "::ffff:0:1.2.3.4", "0:0:0:0:0:0:1.2.3.4"];
+        string[] no = ["1:2:3:4:5:6:7:8::", "::1:2:3:4:5:6:7:8", "::1.2.3.04", "::01.2.3.4", "::1.02.3.4", "::1.2.03.4", "::1.2.3.00", "::1.2.3.256", "::1.2.3", "::1.2.3.4.5", "1:2:3:4:5:1.2.3.4", "1:2:3:4:5:6:7:1.2.3.4", "1.2.3.4", "1.2.3.4::", "::a.2.3.4", "::1234.2.3.4", "12345::", "1:2", "1:2:3:4:5:6:7", ":", ":1", "1:", "::1:", ":::", "1:::2", "1::2::3", "fe80::1%", "%", "%::1", "::1.2.3.04%z", "g::", "1:2:3:4:5:6:7:8:9", "::00.0.0.0", "::0.0.0.0.", "::.1.2.3", "::1..2.3", "::1.2.3.", "0:0:0:0:0:0:0:1.2.3.4", "::1.2.3.4:5", "1.2.3.4:5::"];
+        foreach (var s in yes) Assert.True(Uris.IsIPv6(s), s);
+        foreach (var s in no) Assert.False(Uris.IsIPv6(s), s);
+    }
+
+    // The leading zero in the last octet of an embedded IPv4 passes System.Net.IPAddress and not Go: every check that
+    // reads a URI refuses it (internal/uri Check, Valid, StringOrURI, so the iss of Verify and Issue, a status uri, ...).
+    [Theory]
+    [InlineData("https://[::1.2.3.04]")]
+    [InlineData("https://[::1.2.3.04]/path")]
+    [InlineData("https://[::01.2.3.4]")]
+    [InlineData("https://[::1.02.3.4]")]
+    public void LeadingZeroInEmbeddedIPv4IsNotAUri(string uri)
+    {
+        Assert.False(Uris.Check(uri));
+        Assert.False(Uris.Valid(uri));
+        Assert.False(Uris.StringOrUri(uri));
+        Assert.Null(Url.Parse(uri));
+    }
+
+    [Fact]
+    public void EmbeddedIPv4WithoutLeadingZeroIsAUri()
+    {
+        Assert.True(Uris.Check("https://[::1.2.3.4]"));
+        Assert.True(Uris.StringOrUri("https://[::ffff:1.2.3.4]/x"));
+    }
+
+    // go main TestKeysNamesTheDIDResolverForADID: a did: iss is valid, only not this resolver's, and no request is sent.
+    [Fact]
+    public async Task DidIssNamesTheDidResolver()
+    {
+        var stub = new Stub(_ => throw new InvalidOperationException("no request is sent for a did: iss"));
+        var resolver = new IssuerMetadataResolver(new IssuerMetadataResolverOptions { HttpClient = stub.Client });
+        var e = await Assert.ThrowsAsync<IssuerNotSupportedException>(() => resolver.GetKeysAsync("did:example:123"));
+        Assert.Equal("issuerkey: issuer not supported: issuermeta: iss is a DID; use DidResolver for a DID iss", e.Message);
+        Assert.Empty(stub.Requests);
+        Assert.Throws<IssuerNotSupportedException>(() => IssuerMetadataResolver.MetadataUrl("did:example:123"));
     }
 }

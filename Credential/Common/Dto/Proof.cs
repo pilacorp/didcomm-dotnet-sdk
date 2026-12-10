@@ -132,7 +132,7 @@ public class Proof
     private bool TrySet(string key, object? value)
     {
         // Go decodes with encoding/json, which matches member names case-insensitively.
-        var name = Array.Find(Members, m => string.Equals(m, key, StringComparison.OrdinalIgnoreCase));
+        var name = Array.Find(Members, m => GoShape.EqualFold(key, m));
         if (name == null) return false;
         var el = JsonSerializer.SerializeToElement(value, GoShape.Deep);
         if (el.ValueKind == JsonValueKind.Null) return true;

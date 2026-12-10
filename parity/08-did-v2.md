@@ -30,7 +30,7 @@ D2-A29 | ✅ same | SubDidVerifier, VerifierChain, IChainClient, VerifyRequest/R
 D2-001 | ✅ same | GeneratorTests.ConfigurationRules
 D2-002 | ✅ same | GeneratorTests.ConfigurationRules
 D2-003 | ✅ same | GeneratorTests.ConfigurationRules
-D2-004 | ✅ same | GeneratorTests.TransactionRequestsAreValidated (ws/ipc URLs also build offline; reads over them are unsupported)
+D2-004 | ✅ same | GeneratorTests.TransactionRequestsAreValidated (ws/ipc URLs also build offline; epoch and nonce reads over http, ws and IPC as ethclient.Dial: RpcCredentialsTests.DidV2Generator_SyncsNonceOverWebSocket)
 D2-005 | ✅ same | GeneratorTests.ConfigurationRules (an unset field of a C# DidConfig holds the default, not Go's zero value)
 D2-006 | ✅ same | GeneratorTests.ConfigurationRules
 D2-007 | ✅ same | GeneratorTests.ConfigurationRules

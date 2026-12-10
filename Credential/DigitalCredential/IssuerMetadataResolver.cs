@@ -67,7 +67,10 @@ public sealed class IssuerMetadataResolver : IIssuerKeyResolver
 
     private static (Url Url, string MetadataUrl) Metadata(string iss)
     {
-        if (iss == null || !Uris.Valid(iss)) throw new IssuerNotSupportedException("iss is not a URI (RFC 3986)");
+        // A DID is a valid iss for another resolver, so the text says which one to supply rather than call the iss wrong.
+        if (iss != null && iss.StartsWith("did:", StringComparison.Ordinal))
+            throw new IssuerNotSupportedException("issuermeta: iss is a DID; use DidResolver for a DID iss");
+        if (iss == null || !Uris.Valid(iss)) throw new IssuerNotSupportedException("iss is not a URI");
         if (Url.Parse(iss) is not { IsHttps: true } url) throw new IssuerNotSupportedException("iss is not an https URL with a host and no userinfo");
         if (iss.IndexOfAny(['?', '#']) >= 0) throw new IssuerNotSupportedException("iss has a query or fragment");
         // Once percent-decoded, with every separator and parameter form a server may read.

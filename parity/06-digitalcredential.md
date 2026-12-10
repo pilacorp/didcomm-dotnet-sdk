@@ -13,7 +13,7 @@ DC-A06 | ✅ same | DigitalCredentialCode, DigitalCredentialException, DcPolicyE
 DC-A07 | ✅ same | VerifyOptions.AllowedAlgs
 DC-A08 | ✅ same | VerifyOptions.KeyBinding, IgnoreUncheckedKbJwt, KeyBindingMode
 DC-A09 | ✅ same | VerifyOptions.Audience, Nonce, MaxKbAge
-DC-A10 | ✅ same | VerifyOptions.CredentialAudience, ClockSkew, Now
+DC-A10 | ✅ same | VerifyOptions.CredentialAudience, ClockSkew, Now, RejectFutureIat, IatCheck (Go main), DidResolver, DidResolverOptions, DidKeyInfo (Go main didresolver)
 DC-A12 | ✅ same | VerifyOptions.StatusChecker, SkipStatusCheck, AcceptedStatus, IStatusChecker
 DC-A13 | ✅ same | VerifyOptions.AcceptedIssuers, AcceptedVcts, ExtendedVctMatch
 DC-A14 | ✅ same | VerifyOptions.TypeMetadata, OptionalTypeMetadata, AllDisclosures
@@ -132,8 +132,8 @@ DC-090 | ✅ same | differential vs Go; VerifyTests.MalformedClaims, MalformedSt
 DC-091 | ✅ same | differential vs Go; VerifyTests.TimeAndAudience
 DC-092 | ✅ same | differential vs Go; VerifyTests.TimeAndAudience
 DC-093 | ✅ same | differential vs Go; VerifyTests.MalformedClaims, MalformedStructure
-DC-094 | ✅ same | differential vs Go; VerifyTests.TimeAndAudience
-DC-095 | ✅ same | differential vs Go; VerifyTests.TimeAndAudience
+DC-094 | ✅ same | Go main 6b347dd (v1.15.0), not v1.14.1: an iat that is not a NumericDate is MALFORMED; VerifyTests.TimeAndAudience
+DC-095 | ✅ same | Go main: a future iat is accepted unless the verifier asks (VerifyOptions.RejectFutureIat); VerifyTests.TimeAndAudience, RejectFutureIat
 DC-099 | ✅ same | differential vs Go; VerifyTests.MalformedClaims, MalformedStructure
 DC-100 | ✅ same | differential vs Go; VerifyTests.MalformedClaims, MalformedStructure
 DC-101 | ✅ same | differential vs Go; VerifyTests.MalformedClaims, MalformedStructure
@@ -301,7 +301,7 @@ DC-312 | ✅ same | differential vs Go; TypeMetadataTests.InvalidDocument
 DC-313 | ✅ same | differential vs Go; TypeMetadataTests.InvalidDocument, NotADocument
 DC-314 | ✅ same | differential vs Go; TypeMetadataTests.InvalidDocument
 DC-315 | ✅ same | differential vs Go; TypeMetadataTests.BadClaimMetadata, ClaimLimitsAndPhaseOrder
-DC-316 | ✅ same | differential vs Go; TypeMetadataTests.Merge
+DC-316 | ✅ same | differential vs Go; TypeMetadataTests.Merge; Go main keeps the full 64-bit index: TypeMetadataTests.PathIndexKeepsItsFull64Bits
 DC-317 | ✅ same | differential vs Go; TypeMetadataTests.Merge
 DC-318 | ✅ same | differential vs Go; TypeMetadataTests.ValidRendering, InvalidDocument
 DC-319 | ✅ same | differential vs Go; TypeMetadataTests.EncodeMatchesGo (bytes equal to Go json.Marshal)
@@ -350,7 +350,19 @@ DC-361 | ✅ same | differential vs Go; IssuerMetadataTests.Freshness
 DC-362 | ✅ same | differential vs Go; IssuerMetadataTests.Freshness
 DC-363 | ✅ same | differential vs Go; IssuerMetadataTests.Freshness
 DC-364 | ✅ same | differential vs Go; IssuerMetadataTests.EveryHop
-DC-365 | ✅ same | differential vs Go; IssuerMetadataTests.UriCheck
-DC-366 | ✅ same | differential vs Go; IssuerMetadataTests.UriCheck
-DC-367 | ✅ same | differential vs Go; IssuerMetadataTests.UriCheck
+DC-365 | ✅ same | differential vs Go; IssuerMetadataTests.UriCheck, IPv6IsAsNetipReadsIt, LeadingZeroInEmbeddedIPv4IsNotAUri (Go main netip.ParseAddr, run on 20k strings)
+DC-366 | ✅ same | differential vs Go; IssuerMetadataTests.UriCheck, IPv6IsAsNetipReadsIt, LeadingZeroInEmbeddedIPv4IsNotAUri (Go main netip.ParseAddr, run on 20k strings)
+DC-367 | ✅ same | differential vs Go; IssuerMetadataTests.UriCheck, IPv6IsAsNetipReadsIt, LeadingZeroInEmbeddedIPv4IsNotAUri (Go main netip.ParseAddr, run on 20k strings)
 DC-368 | ✅ same | differential vs Go; IssuerMetadataTests.StringOrUri
+
+Go main after v1.14.1 (efc0bc9, 2026-12-08). The reference has no IDs for these; DC-M rows are this repo's own.
+
+DC-M01 | ✅ same | Go 6b347dd: Verify reads iat after exp and nbf, a non-NumericDate (string, bool, null, object, 1e400) is MALFORMED; VerifyTests.TimeAndAudience
+DC-M02 | ✅ same | Go 6b347dd: VerifyOptions.RejectFutureIat (WithRejectFutureIAT): NOT_YET_VALID when now + skew < iat, off by default, absent or concealed iat passes; VerifyTests.RejectFutureIat
+DC-M03 | ✅ same | Go 6b347dd: VerifyOptions.IatCheck (WithIATCheck) gets the iat or null, runs after type metadata and before status, a DigitalCredentialException refuses with its code, any other error is IAT_CHECK_FAILED, cancellation wins over it; VerifyTests.IatCheckGetsIat, IatCheckErrors, IatCheckOrder (Go's nil check is not needed: a null Func is the option off)
+DC-M04 | ✅ same | Go 43afb5b, 0465834, 4734360: DidResolver for an iss that is a DID (assertionMethod only, CID controller binding, one definition per id, DefaultAcceptKey and AcceptKey, result error types by the table of DID Resolution 9.1, https endpoint with 5 s, 1 MiB, same-origin redirects); DidResolverTests (Go's didresolver_test.go, acceptkey_test.go and e2e_test.go against local stubs)
+DC-M05 | ⚠️ unverified | DidResolver reads a revoked or expires time in year 0 or 1 as no key (Go drops year 1 only; year 0 is a past time there). The default rule ends such a key either way; only an AcceptKey that keeps keys revoked long ago sees the difference. Go's own tests cover year 1 only
+DC-M06 | ✅ same | Go 14e0fa1, 98f256d (issuerkey/multi.go, issuermeta, issuerkey.Select): IssuerKeys.Chain keeps each resolver's reason in the IssuerNotSupported text, Select tells the issuer to set kid, IssuerMetadataResolver names the DID resolver for a did: iss with no request; IssuerMetadataTests.Chain, SelectNoKidManyKeysNamesTheFix, DidIssNamesTheDidResolver
+DC-M07 | ✅ same | Go 14e0fa1: error texts say what to fix, not which standard (Issue, Verify, Present, cnf, URI texts, vc+sd-jwt typ); no test pins a text but the ones above
+DC-M08 | ✅ same | Go main internal/uri: an IPv6 host is read as netip.ParseAddr does (leading zero in the embedded IPv4 octet, group length, "::" rules, zone only where Go allows one); IssuerMetadataTests.IPv6IsAsNetipReadsIt (the same table the allowlist origin entries use)
+DC-M09 | ✅ same | Go typemeta/format.go: a claim path index is a 64-bit int, so two indexes past int.MaxValue are two paths; TypeMetadataTests.PathIndexKeepsItsFull64Bits

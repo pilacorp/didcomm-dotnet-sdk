@@ -23,7 +23,7 @@ public class GoCanonicalizeCasesTests
     [Fact]
     public void VpWithEmbeddedVc_MatchesGo()
     {
-        var root = JObject.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "go-canonicalize-cases.json")));
+        var root = (JObject)SdJsonLd.ParseJson(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "go-canonicalize-cases.json")));
         var diffs = new List<string>();
         foreach (var c in (JArray)root["cases"]!)
         {

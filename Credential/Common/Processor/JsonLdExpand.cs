@@ -237,7 +237,7 @@ internal static class JsonLdExpander
                         if (item.Type != JTokenType.String)
                             throw new InvalidOperationException("invalid language map value: expected a string");
                         var v = new JObject { ["@value"] = item.DeepClone() };
-                        if (expandedLanguage != "@none") v["@language"] = language.ToLowerInvariant();
+                        if (expandedLanguage != "@none") v["@language"] = GoCase.Lower(language);
                         if (td!.HasDirection)
                         {
                             if (td.Direction != null) v["@direction"] = td.Direction;
@@ -378,7 +378,7 @@ internal static class JsonLdExpander
 
             case "@language":
                 expanded = value.Type == JTokenType.String
-                    ? ((string)value!).ToLowerInvariant()
+                    ? GoCase.Lower((string)value!)
                     : throw new InvalidOperationException("invalid language-tagged string: @language value must be a string");
                 break;
 

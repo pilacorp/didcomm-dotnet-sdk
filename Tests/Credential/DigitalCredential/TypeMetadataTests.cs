@@ -172,6 +172,36 @@ public class TypeMetadataTests
         Assert.Equal((byte)'{', m.Documents[0][0]);
     }
 
+    // Go typemeta keeps the 64-bit index (format.go readClaim, load.go pathKey): two indexes past int.MaxValue are two
+    // claims. Run through Go main (typemeta.Load of the same documents): the first load fails, the second gives these
+    // five claims, and 9223372036854775808 is refused.
+    [Fact] // review 4853930761
+    public async Task PathIndexKeepsItsFull64Bits()
+    {
+        // The reviewer's case: different paths, not one clamped path with an inherited sd to change.
+        Assert.Equal(2, (await Load(new TypeMetadataRef("a"), Doc("""
+            "extends":"b","claims":[{"path":["a",2147483647],"sd":"always"}]
+            """), Doc("""
+            "claims":[{"path":["a",3000000000],"sd":"never"}]
+            """, "b"))).Claims.Count);
+        await Fails(TypeMetadataError.Claims, Doc("""
+            "extends":"b","claims":[{"path":["a",3000000000],"sd":"always"}]
+            """), Doc("""
+            "claims":[{"path":["a",3000000000],"sd":"never"}]
+            """, "b"));
+        var m = await Load(new TypeMetadataRef("a"), Doc("""
+            "extends":"b","claims":[{"path":["a",2147483647],"sd":"always"},{"path":["a",3000000000],"sd":"always"},{"path":["a",9223372036854775807]}]
+            """), Doc("""
+            "claims":[{"path":["a",3000000001],"sd":"never"},{"path":["a",2147483648],"sd":"never"},{"path":["a",3000000000e0],"mandatory":false}]
+            """, "b"));
+        Assert.Equal(5, m.Claims.Count);
+        // The order and sd Go prints for the same documents.
+        Assert.Equal([["a", 3000000001L], ["a", 2147483648L], ["a", 3000000000L], ["a", 2147483647], ["a", long.MaxValue]],
+            m.Claims.Select(c => c.Path.ToList()).ToList());
+        Assert.Equal(["never", "never", "always", "always", "allowed"], m.Claims.Select(c => c.Sd));
+        await Fails(TypeMetadataError.Claims, Doc("\"claims\":[{\"path\":[\"a\",9223372036854775808]}]"));
+    }
+
     private static string Display(string rendering) => $"\"display\":[{{\"locale\":\"en\",\"name\":\"n\",\"rendering\":{rendering}}}]";
     private static string Logo(string uri) => Display($"{{\"simple\":{{\"logo\":{{\"uri\":\"{uri}\"}}}}}}");
 

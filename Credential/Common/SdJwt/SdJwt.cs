@@ -836,9 +836,9 @@ public static class SdJwt
         JsonValueKind.Object => NormalizeMembers(el),
         JsonValueKind.Array => el.EnumerateArray().Select(Normalize).ToList(),
         JsonValueKind.String => el.GetString(),
-        // encoding/json refuses a number outside float64 (GetDouble reads 1e400 as infinity).
-        JsonValueKind.Number => el.TryGetInt64(out var l) ? l
-            : double.IsFinite(el.GetDouble()) ? el.GetDouble()
+        // float64 like Go, "-0" and all: reading it through long would drop the sign. encoding/json refuses a number
+        // outside float64 (GetDouble reads 1e400 as infinity).
+        JsonValueKind.Number => double.IsFinite(el.GetDouble()) ? el.GetDouble()
             : throw new JsonException($"number {el.GetRawText()} is out of range"),
         JsonValueKind.True => true,
         JsonValueKind.False => false,

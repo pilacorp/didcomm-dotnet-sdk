@@ -66,7 +66,7 @@ public partial class JsonMap
             ?? throw new InvalidOperationException("malformed detached JWS");
         var alg = JwsDetached.AlgFromEncodedHeader(parts[0]);
         var input = JwsDetached.SigningInput(parts[0], LegacyHexCanonicalize());
-        var signature = JwsDetached.DecodeSegment(parts[1]);
+        var signature = JwsDetached.DecodeCanonicalSignature(parts[1]);
         switch (alg)
         {
             case "ES256":
@@ -146,7 +146,7 @@ public partial class JsonMap
         {
             throw new InvalidOperationException("invalid JWT format");
         }
-        var signature = JwsDetached.DecodeSegment(parts[2]);
+        var signature = JwsDetached.DecodeCanonicalSignature(parts[2]);
         if (!IsCurve(publicKey, "secp256k1")
             || !Secp256k1.VerifySignature(publicKey.Q.GetEncoded(true), Encoding.UTF8.GetBytes(parts[0] + "." + parts[1]), signature))
         {

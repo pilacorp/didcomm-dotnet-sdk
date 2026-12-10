@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.DigitalCredential;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Util;
@@ -9,31 +10,65 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.Util;
 internal static class GoHttp
 {
     // No address check, redirects followed by GetAsync; proxy from the environment and transparent gzip as Go.
-    public static readonly HttpClient DefaultClient = new(new SocketsHttpHandler
+    public static readonly HttpClient DefaultClient = new(Handler(publicOnly: false)) { Timeout = TimeSpan.FromSeconds(10) };
+
+    /// <summary>Go's http.Get with the default client: no timeout at all (gojsonschema reads a schema with it).</summary>
+    public static readonly HttpClient NoTimeoutClient = new(Handler(publicOnly: false)) { Timeout = Timeout.InfiniteTimeSpan };
+
+    /// <summary>
+    /// The same client for allowPrivateHosts: false: it dials public addresses only and no proxy, so the name it was
+    /// checked under cannot resolve to something else when it connects.
+    /// </summary>
+    public static readonly HttpClient StrictClient = new(Handler(publicOnly: true)) { Timeout = TimeSpan.FromSeconds(10) };
+
+    private static SocketsHttpHandler Handler(bool publicOnly)
     {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        AutomaticDecompression = DecompressionMethods.GZip,
-        ResponseHeaderEncodingSelector = (_, _) => Encoding.UTF8, // a raw Location is escaped byte for byte
-    }) { Timeout = TimeSpan.FromSeconds(10) };
+        var handler = ResolverGuard.CreateGuardedHandler(allowPrivateHosts: !publicOnly);
+        handler.UseCookies = false;
+        handler.AutomaticDecompression = DecompressionMethods.GZip;
+        handler.ResponseHeaderEncodingSelector = (_, _) => Encoding.UTF8; // a raw Location is escaped byte for byte
+        return handler;
+    }
+
+    /// <summary>A GET whose userinfo, as in net/http, becomes Basic authorization.</summary>
+    public static HttpRequestMessage NewGet(Uri url) => new(HttpMethod.Get, url) { Headers = { Authorization = BasicAuthorization(url) } };
+
+    /// <summary>
+    /// Basic authorization from the userinfo of <paramref name="url"/>, null without one. net/http sends the decoded
+    /// user and password; go-ethereum's websocket client (<paramref name="asWebSocket"/>) sends Go's
+    /// <c>Userinfo.String()</c> instead: re-escaped, with no colon when the URL had no password.
+    /// </summary>
+    public static AuthenticationHeaderValue? BasicAuthorization(Uri url, bool asWebSocket = false)
+    {
+        if (url.UserInfo == "") return null;
+        var user = url.UserInfo.Split(':', 2);
+        string name = Uri.UnescapeDataString(user[0]), password = user.Length > 1 ? Uri.UnescapeDataString(user[1]) : "";
+        var pair = asWebSocket ? Escape(name) + (user.Length > 1 ? ":" + Escape(password) : "") : name + ":" + password;
+        return new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(pair)));
+    }
+
+    // Go url.escape(s, encodeUserPassword): unreserved and "$&+,;=" stay, everything else is %XX.
+    private static string Escape(string text) => string.Concat(Encoding.UTF8.GetBytes(text).Select(b =>
+        char.IsAsciiLetterOrDigit((char)b) || "-_.~$&+,;=".Contains((char)b) ? ((char)b).ToString() : "%" + b.ToString("X2")));
 
     /// <summary>
     /// GET as Go's http.Client: 301, 302, 303, 307 and 308 with a Location are followed, at most 10 requests in all,
-    /// and userinfo in a URL is sent as Basic authorization. Headers are returned unread.
+    /// and userinfo in a URL is sent as Basic authorization. Headers are returned unread. With
+    /// <paramref name="refuseClientRedirects"/>, a client that followed a redirect on its own (so the target was never
+    /// seen by <paramref name="beforeRedirect"/>) is an error.
     /// </summary>
     public static async Task<HttpResponseMessage> GetAsync(HttpClient client, Uri url, CancellationToken token,
-        Action<Uri>? beforeRedirect = null)
+        Action<Uri>? beforeRedirect = null, bool refuseClientRedirects = false)
     {
         for (var requests = 1; ; requests++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            if (url.UserInfo != "")
-            {
-                var user = url.UserInfo.Split(':', 2);
-                var pair = Uri.UnescapeDataString(user[0]) + ":" + (user.Length > 1 ? Uri.UnescapeDataString(user[1]) : "");
-                request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(pair)));
-            }
+            using var request = NewGet(url);
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            if (refuseClientRedirects && !ReferenceEquals(response.RequestMessage?.RequestUri, url))
+            {
+                response.Dispose();
+                throw new HttpRequestException("the HTTP client followed a redirect on its own; use one with AllowAutoRedirect off");
+            }
             if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)
                 || !response.Headers.NonValidated.TryGetValues("Location", out var values) || values.First() is not { Length: > 0 } location)
             {

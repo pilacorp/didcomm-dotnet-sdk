@@ -79,7 +79,7 @@ public sealed partial class DcCredential
     {
         if (request == null) throw Errors.Invalid("dc: nil PresentRequest");
         var (issuerJwt, encoded, kbJwt) = SelectiveDisclosure.Split(Compact);
-        if (kbJwt != "") throw Errors.Malformed("dc: Present takes an SD-JWT, not an SD-JWT+KB (RFC 9901 §7.2)");
+        if (kbJwt != "") throw Errors.Malformed("dc: Present takes an SD-JWT, not an SD-JWT+KB");
         var payload = JoseJson.DecodeObject(Jws.UnverifiedPayload(issuerJwt));
         var recreated = SelectiveDisclosure.Recreate(payload, encoded);
 
@@ -157,7 +157,7 @@ public sealed partial class DcCredential
     private static ECPublicKeyParameters? HolderKey(Dictionary<string, object?> payload, Recreated recreated)
     {
         if (recreated.Disclosed(["cnf"]))
-            throw Errors.Malformed("dc: the credential's cnf, or a claim inside it, is in a disclosure (draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3)");
+            throw Errors.Malformed("dc: the credential's cnf, or a claim inside it, is in a disclosure, which is not allowed; the Issuer must reissue it with all of cnf in the Issuer-signed JWT");
         return payload.TryGetValue("cnf", out var cnf) ? CnfKey(cnf) : null;
     }
 
@@ -168,7 +168,7 @@ public sealed partial class DcCredential
         if (obj != null)
         {
             if (new[] { "jwk", "jwe", "jku" }.Count(obj.ContainsKey) > 1)
-                throw Errors.Malformed("dc: cnf has more than one of jwk, jwe and jku (RFC 7800 §3.1)");
+                throw Errors.Malformed("dc: cnf has more than one of jwk, jwe and jku, and only one is allowed");
             if (!obj.ContainsKey("jwk"))
                 throw new KeyBindingUnsupportedException("its cnf has no jwk member, and this SDK binds only to cnf.jwk holding an EC P-256 or secp256k1 key");
         }

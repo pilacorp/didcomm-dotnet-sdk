@@ -62,7 +62,7 @@ public sealed class BatchManager(IBatchStore store)
             LeavesDigest = batch.LeavesDigest,
             OrderedVcHashes = batch.Leaves.Select(l => DidV2.Hex.ToHex(l)).ToArray(),
             Status = "created",
-        }, ct);
+        }, ct).ConfigureAwait(false);
         return batch;
     }
 
@@ -72,14 +72,14 @@ public sealed class BatchManager(IBatchStore store)
     {
         if (string.IsNullOrEmpty(txHash)) throw new InvalidOperationException("tx hash is required");
         // Read first: a batch the store does not have must not be marked.
-        var stored = await GetAsync(issuerDid, externalTreeId, ct);
-        await _store.MarkAnchoredAsync(stored.IssuerDid, stored.ExternalTreeId, txHash, ct);
+        var stored = await GetAsync(issuerDid, externalTreeId, ct).ConfigureAwait(false);
+        await _store.MarkAnchoredAsync(stored.IssuerDid, stored.ExternalTreeId, txHash, ct).ConfigureAwait(false);
     }
 
     public async Task<Receipt> GenerateReceiptAsync(
         string issuerDid, string externalTreeId, string vcHash, CancellationToken ct = default)
     {
-        var stored = await GetAsync(issuerDid, externalTreeId, ct);
+        var stored = await GetAsync(issuerDid, externalTreeId, ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(stored.TxHash))
         {
             throw new InvalidOperationException($"batch {externalTreeId} is not anchored");
@@ -89,10 +89,10 @@ public sealed class BatchManager(IBatchStore store)
 
     public async Task ValidateStoredBatchAsync(
         string issuerDid, string externalTreeId, CancellationToken ct = default) =>
-        Rebuild(await GetAsync(issuerDid, externalTreeId, ct));
+        Rebuild(await GetAsync(issuerDid, externalTreeId, ct).ConfigureAwait(false));
 
     private async Task<StoredBatch> GetAsync(string issuerDid, string externalTreeId, CancellationToken ct) =>
-        await _store.GetBatchAsync(issuerDid, externalTreeId, ct) ?? throw new BatchNotFoundException(
+        await _store.GetBatchAsync(issuerDid, externalTreeId, ct).ConfigureAwait(false) ?? throw new BatchNotFoundException(
             $"vcanchor: store returned no batch for {issuerDid}/{externalTreeId}: vcanchor: batch not found");
 
     // Rebuilds from the stored hash list, catching a store that dropped, reordered or rewrote leaves.

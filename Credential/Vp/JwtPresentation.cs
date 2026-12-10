@@ -190,8 +190,9 @@ public abstract class TokenPresentation : IPresentation
     {
         try
         {
-            return CredentialHelper.TryParseObject(U.RawUrlDecode(segment))
-                ?? throw new ArgumentException($"failed to unmarshal {what}: not a JSON object");
+            var bytes = U.RawUrlDecode(segment);
+            return CredentialHelper.TryParseObject(bytes)
+                ?? throw new ArgumentException($"failed to unmarshal {what}: {DidV2.Rfc8785.WhyNotAnObject(bytes)}");
         }
         catch (FormatException e)
         {

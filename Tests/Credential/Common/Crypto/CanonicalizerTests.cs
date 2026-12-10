@@ -41,10 +41,12 @@ public class CanonicalizerTests
     {
         var document = JsonSerializer.Deserialize<Dictionary<string, object?>>(CredentialJson)!;
 
-        // The credentialSubject terms are not in credentials/v2: Go's Canonicalize refuses the document and
-        // Go's CanonicalizeDocument (legacy) drops them. The expected bytes are Go's CanonicalizeDocument output.
+        // The credentialSubject terms are not in credentials/v2: Go's Canonicalize and, since #236, the legacy hex
+        // canonicalization (CanonicalizeDocumentLossless) refuse the document; only Go's CanonicalizeDocument (the
+        // Hash() path) drops them. The expected bytes are Go's CanonicalizeDocument output.
         Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeWithoutProof(document));
-        var canonicalized = Canonicalizer.CanonicalizeWithoutProof(document, legacyStringScalars: true);
+        Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeWithoutProof(document, legacyStringScalars: true));
+        var canonicalized = Canonicalizer.CanonicalizeDocument(document.Where(kv => kv.Key != "proof").ToDictionary(kv => kv.Key, kv => kv.Value));
         var canonicalString = Encoding.UTF8.GetString(canonicalized);
 
         // CanonicalizeWithoutProof strips the proof; expect only credential body triples.
@@ -143,7 +145,8 @@ public class CanonicalizerTests
         var document = JsonSerializer.Deserialize<Dictionary<string, object?>>(V2OnlyJson)!;
         Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeWithoutProof(document));
 
-        var legacy = Encoding.UTF8.GetString(Canonicalizer.CanonicalizeWithoutProof(document, legacyStringScalars: true));
+        Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeWithoutProof(document, legacyStringScalars: true));
+        var legacy = Encoding.UTF8.GetString(Canonicalizer.CanonicalizeDocument(document));
         Assert.Contains($"<{RenderIri}>", legacy);
     }
 }

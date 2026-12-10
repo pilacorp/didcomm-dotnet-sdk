@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DidV2.DidContract;
 
@@ -13,7 +14,7 @@ namespace Pila.CredentialSdk.DidComm.Credential.DidV2.DidContract;
 /// </summary>
 internal static class JsonRpcTransport
 {
-    private const int MaxMessageBytes = 32 * 1024 * 1024; // go-ethereum's websocket read limit
+    private const int MaxMessageBytes = 32 * 1024 * 1024; // go-ethereum's websocket read limit; IPC has none
     private static readonly HttpClient Http = new();
 
     // As Go's url.Parse: a leading "name:" is the scheme (so "localhost:8545" is refused); without one it is a path.
@@ -29,8 +30,14 @@ internal static class JsonRpcTransport
         var scheme = Scheme(url);
         if (scheme is "http" or "https")
         {
-            using var content = new StringContent(body, Encoding.UTF8, "application/json");
-            using var response = await Http.PostAsync(url, content, ct).ConfigureAwait(false);
+            // As net/http: user:password in the URL is sent as Basic authorization.
+            var target = new Uri(url);
+            using var message = new HttpRequestMessage(HttpMethod.Post, target)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+                Headers = { Authorization = GoHttp.BasicAuthorization(target) },
+            };
+            using var response = await Http.SendAsync(message, ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         }
@@ -43,6 +50,12 @@ internal static class JsonRpcTransport
     private static async Task<byte[]> WebSocketAsync(Uri url, byte[] request, CancellationToken ct)
     {
         using var socket = new ClientWebSocket();
+        // As go-ethereum's wsClientHeaders: the userinfo moves into a Basic header and out of the URL.
+        if (GoHttp.BasicAuthorization(url, asWebSocket: true) is { } authorization)
+        {
+            socket.Options.SetRequestHeader("Authorization", authorization.ToString());
+            url = new UriBuilder(url) { UserName = "", Password = "" }.Uri;
+        }
         await socket.ConnectAsync(url, ct).ConfigureAwait(false);
         await socket.SendAsync(request, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
         var reply = new MemoryStream();
@@ -51,7 +64,7 @@ internal static class JsonRpcTransport
         {
             var part = await socket.ReceiveAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
             if (part.MessageType == WebSocketMessageType.Close) throw new InvalidOperationException("connection closed");
-            Append(reply, buffer, part.Count);
+            Append(reply, buffer, part.Count, MaxMessageBytes);
             if (part.EndOfMessage) return reply.ToArray();
         }
     }
@@ -72,7 +85,7 @@ internal static class JsonRpcTransport
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(path), ct).ConfigureAwait(false);
             stream = new NetworkStream(socket, ownsSocket: true);
         }
-        await using (stream)
+        await using (stream.ConfigureAwait(false))
         {
             await stream.WriteAsync(request, ct).ConfigureAwait(false);
             // An IPC reply is a bare JSON value with no framing: read until one is complete.
@@ -82,15 +95,15 @@ internal static class JsonRpcTransport
             {
                 var read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
                 if (read == 0) throw new InvalidOperationException("connection closed before a complete reply");
-                Append(reply, buffer, read);
+                Append(reply, buffer, read, int.MaxValue);
                 if (IsCompleteValue(reply.GetBuffer().AsSpan(0, (int)reply.Length))) return reply.ToArray();
             }
         }
     }
 
-    private static void Append(MemoryStream reply, byte[] buffer, int count)
+    private static void Append(MemoryStream reply, byte[] buffer, int count, int limit)
     {
-        if (reply.Length + count > MaxMessageBytes) throw new InvalidOperationException("reply too large");
+        if (reply.Length + count > limit) throw new InvalidOperationException("reply too large");
         reply.Write(buffer, 0, count);
     }
 

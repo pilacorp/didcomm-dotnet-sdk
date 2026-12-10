@@ -12,6 +12,20 @@ public class DecryptorTests
     public void RoundTrip() =>
         Assert.Equal("hello didcomm", Decryptor.DecryptJwe(Encryptor.Encrypt(Key, "hello didcomm"), Key));
 
+    // Go didcomm.Encrypt(key, "\xa1\x63abc\xff") with key 01..20 (govec-rv-ecdsa/dc): DecryptJWE returns those bytes.
+    private const string GoBinaryJwe =
+        "{\"protected\":\"eyJhbGciOiJFQ0RILUVTIiwiY3J2Ijoic2VjcDI1NmsxIiwiZW5jIjoiQTI1NkdDTSIsInR5cCI6ImFwcGxpY2F0aW9uL2RpZGNvbW0tZW5jcnlwdGVkK2pzb24ifQ\"," +
+        "\"iv\":\"kZ0ETPftMMZ2b8dy\",\"ciphertext\":\"FutTg-T0\",\"tag\":\"C692J9JiONuI_3YYJYeMPw\"}";
+
+    [Fact]
+    public void DecryptJweBytes_ReturnsGoPlaintextExactly_AndTheStringApiReplacesBadBytes()
+    {
+        var plaintext = new byte[] { 0xa1, 0x63, 0x61, 0x62, 0x63, 0xff };
+        Assert.Equal(plaintext, Decryptor.DecryptJweBytes(GoBinaryJwe, Key));
+        Assert.Equal("\uFFFDcabc\uFFFD", Decryptor.DecryptJwe(GoBinaryJwe, Key));
+        Assert.Equal(plaintext, Decryptor.DecryptJweBytes(Encryptor.Encrypt(Key, plaintext), Key));
+    }
+
     // Go opens ciphertext‖tag, so moving tag bytes into the ciphertext field still decrypts.
     [Theory]
     [InlineData(0)]

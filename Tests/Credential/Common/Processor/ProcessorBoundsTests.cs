@@ -243,9 +243,10 @@ public class ProcessorBoundsTests : IDisposable
         Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 100L << 20);
     }
 
-    // The legacy canonicalizer keeps its lenient semantics: an undefined term is silently dropped.
+    // Go #236: the legacy hex / JsonWebSignature2020 canonicalizer is lossless (an undefined term is an error);
+    // only CanonicalizeDocument, the Hash() path, stays lenient and silently drops it.
     [Fact]
-    public void LegacyCanonicalize_StaysLenient()
+    public void LegacyCanonicalize_IsLossless_HashPathStaysLenient()
     {
         var doc = new JObject
         {
@@ -253,8 +254,9 @@ public class ProcessorBoundsTests : IDisposable
             ["@id"] = "https://example.org/s", ["name"] = "n",
             ["undefinedTerm"] = "x",
         };
-        var legacy = Encoding.UTF8.GetString(Canonicalizer.CanonicalizeWithoutProof(Dict(doc), legacyStringScalars: true));
-        Assert.DoesNotContain("undefinedTerm", legacy);
+        Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeWithoutProof(Dict(doc), legacyStringScalars: true));
+        var lenient = Encoding.UTF8.GetString(Canonicalizer.CanonicalizeDocument(Dict(doc)));
+        Assert.DoesNotContain("undefinedTerm", lenient);
         // The modern path refuses it, as Go's Canonicalize does.
         Assert.Throws<InvalidOperationException>(() => Canonicalizer.CanonicalizeWithoutProof(Dict(doc)));
     }
@@ -455,6 +457,36 @@ public class ProcessorBoundsTests : IDisposable
         Assert.Equal(ContextFetcher.MaxCachedContexts, ContextFetcher.CacheCount);
         ContextFetcher.Load(new Uri($"{srv.Url}/{ContextFetcher.MaxCachedContexts}"));
         Assert.Equal(ContextFetcher.MaxCachedContexts, ContextFetcher.CacheCount);
+    }
+
+    // Go deletes whichever entry map iteration yields first (random). Taking the newest slot every time left the other
+    // 63 entries cached for good, so 63 hostile URLs loaded first would pin the cache.
+    [Fact]
+    public void LoadDocument_EvictionDoesNotKeepHittingOneSlot()
+    {
+        using var srv = UseServer(c => WriteContext(c));
+        var max = ContextFetcher.MaxCachedContexts;
+        for (var i = 0; i < max + 200; i++) ContextFetcher.Load(new Uri($"{srv.Url}/{i}"));
+        var before = srv.Hits;
+        for (var i = 0; i < max; i++) ContextFetcher.Load(new Uri($"{srv.Url}/{i}"));
+        // 200 random evictions leave about 3 of the first 64; the old behaviour left 63.
+        Assert.True(srv.Hits - before > max / 2, $"{srv.Hits - before} of the first {max} were gone");
+    }
+
+    // json-gold ld/document_loader.go:32,116 and net/http's default User-Agent.
+    [Fact]
+    public void LoadDocument_SendsJsonGoldsAcceptAndGosUserAgent()
+    {
+        string? accept = null, agent = null;
+        using var srv = UseServer(c =>
+        {
+            accept = c.Request.Headers["Accept"];
+            agent = c.Request.UserAgent;
+            WriteContext(c);
+        });
+        ContextFetcher.Load(new Uri(srv.Url + "/ctx"));
+        Assert.Equal("application/ld+json, application/json;q=0.9, application/javascript;q=0.5, text/javascript;q=0.5, text/plain;q=0.2, */*;q=0.1", accept);
+        Assert.Equal("Go-http-client/1.1", agent);
     }
 
     [Fact]

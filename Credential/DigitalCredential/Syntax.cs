@@ -93,13 +93,65 @@ internal static class Uris
         return IsIPv6(s) && !s.Contains('%');
     }
 
-    /// <summary>An IPv6 address in the text form of RFC 4291, which IPAddress.TryParse is looser than.</summary>
+    /// <summary>
+    /// Go netip.ParseAddr(s).Is6(): the text form of RFC 4291 as netip reads it, a zone after "%" included. Groups of
+    /// 1 to 4 hex digits, one "::" standing for at least one group, and an IPv4 tail with no leading zero in an octet.
+    /// IPAddress.TryParse is looser on each.
+    /// </summary>
     public static bool IsIPv6(string s)
     {
+        // ParseAddr reads what the first of "." ":" and "%" says it is.
+        var first = s.IndexOfAny(['.', ':', '%']);
+        if (first < 0 || s[first] != ':') return false;
         var zone = s.IndexOf('%');
         var address = zone >= 0 ? s[..zone] : s;
-        return address.Contains(':') && address.All(c => char.IsAsciiHexDigit(c) || c is ':' or '.')
-            && IPAddress.TryParse(address, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6;
+        if (zone >= 0 && zone == s.Length - 1) return false;
+        var groups = 0;
+        var ellipsis = false;
+        var rest = address;
+        if (rest.StartsWith("::", StringComparison.Ordinal))
+        {
+            ellipsis = true;
+            rest = rest[2..];
+            if (rest == "") return true;
+        }
+        while (groups < 8)
+        {
+            var n = 0;
+            while (n < rest.Length && char.IsAsciiHexDigit(rest[n])) n++;
+            if (n is 0 or > 4) return false;
+            // An embedded IPv4 takes the place of the last two groups.
+            if (n < rest.Length && rest[n] == '.')
+            {
+                if (!ellipsis && groups != 6) return false;
+                if (groups + 2 > 8 || !IPv4Fields(rest)) return false;
+                groups += 2;
+                rest = "";
+                break;
+            }
+            groups++;
+            rest = rest[n..];
+            if (rest == "") break;
+            if (rest[0] != ':' || rest.Length == 1) return false;
+            rest = rest[1..];
+            if (rest[0] == ':')
+            {
+                if (ellipsis) return false;
+                ellipsis = true;
+                rest = rest[1..];
+                if (rest == "") break;
+            }
+        }
+        if (rest != "") return false;
+        return groups < 8 ? ellipsis : !ellipsis;
+    }
+
+    // Go netip parseIPv4Fields: four decimal fields of at most 255, none with a leading zero.
+    private static bool IPv4Fields(string s)
+    {
+        var fields = s.Split('.');
+        return fields.Length == 4 && fields.All(f => f.Length is >= 1 and <= 3 && f.All(char.IsAsciiDigit)
+            && (f.Length == 1 || f[0] != '0') && int.Parse(f) <= 255);
     }
 
     private static bool Chars(string s, string extra)

@@ -20,7 +20,31 @@ public static class SdJsonLd
     /// Expands a compact JSON-LD document (SafeMode: fails on undefined terms) and, like Go ExpandJSONLD,
     /// refuses a @type or @id that RDF conversion would drop.
     /// </summary>
-    public static JArray ExpandJsonLd(JToken doc) => ContextBudget.Guard("expand", () => Expand(doc, rejectDropped: true), doc);
+    public static JArray ExpandJsonLd(JToken doc)
+    {
+        RequireJsonStrings(doc, nameof(doc));
+        return ContextBudget.Guard("expand", () => Expand(doc, rejectDropped: true), doc);
+    }
+
+    /// <summary>
+    /// Refuses a token Newtonsoft built from a JSON string (a date, a GUID, a URI, a time span, base64): by then the text
+    /// it was read from is gone. A date comes back rewritten for the host's time zone, or without its trailing zeros, so
+    /// the document would be signed or checked as something other than what was issued. Read the JSON with
+    /// <see cref="ParseJson"/>, or set <c>DateParseHandling.None</c>, or build the token from the string.
+    /// </summary>
+    internal static void RequireJsonStrings(JToken? token, string name)
+    {
+        if (token == null) return;
+        foreach (var t in token is JContainer c ? c.Descendants() : [token])
+        {
+            if (t is JValue { Type: JTokenType.Date or JTokenType.Bytes or JTokenType.Guid or JTokenType.Uri or JTokenType.TimeSpan } v)
+            {
+                throw new ArgumentException(
+                    $"{name} holds a {v.Type} value at {v.Path}: Newtonsoft already rewrote the JSON string it was read from. " +
+                    "Read the document with SdJsonLd.ParseJson (DateParseHandling.None) or put a string there.", name);
+            }
+        }
+    }
 
     private static JArray Expand(JToken doc, bool rejectDropped)
     {
@@ -73,7 +97,7 @@ public static class SdJsonLd
         : double.Parse(Convert.ToString(number, CultureInfo.InvariantCulture)!, NumberStyles.Float, CultureInfo.InvariantCulture);
 
     /// <summary>Parses JSON keeping date-like strings as strings (Newtonsoft's default turns them into dates).</summary>
-    internal static JToken ParseJson(string json)
+    public static JToken ParseJson(string json)
     {
         using var reader = new JsonTextReader(new StringReader(json))
             { DateParseHandling = DateParseHandling.None, MaxDepth = Util.GoShape.Deep.MaxDepth };
@@ -81,11 +105,16 @@ public static class SdJsonLd
     }
 
     /// <summary>Compacts an expanded JSON-LD document against <paramref name="context"/>.</summary>
-    public static JObject CompactJsonLd(JToken expanded, JToken? context) => ContextBudget.Guard("compact", () =>
+    public static JObject CompactJsonLd(JToken expanded, JToken? context)
     {
-        var initial = ContextBudget.NewContext(null, safeMode: true);
-        return initial.CompactDocument(JsonLdExpander.Expand(expanded, initial), context);
-    }, expanded);
+        RequireJsonStrings(expanded, nameof(expanded));
+        RequireJsonStrings(context, nameof(context));
+        return ContextBudget.Guard("compact", () =>
+        {
+            var initial = ContextBudget.NewContext(null, safeMode: true);
+            return initial.CompactDocument(JsonLdExpander.Expand(expanded, initial), context);
+        }, expanded);
+    }
 
     /// <summary>
     /// Converts a JSON-LD document to N-Quads (each ending in "\n"), in toRDF
@@ -93,8 +122,12 @@ public static class SdJsonLd
     /// </summary>
     public static List<string> ToRdfNQuads(JToken doc) => ToRdfNQuads(doc, strict: false);
 
-    internal static List<string> ToRdfNQuads(JToken doc, bool strict) => ContextBudget.Guard("to rdf",
-        () => ToQuads(doc, strict, rejectDropped: false).Select(Processor.NQuads.Serialize).ToList(), doc);
+    internal static List<string> ToRdfNQuads(JToken doc, bool strict)
+    {
+        RequireJsonStrings(doc, nameof(doc));
+        return ContextBudget.Guard("to rdf",
+            () => ToQuads(doc, strict, rejectDropped: false).Select(Processor.NQuads.Serialize).ToList(), doc);
+    }
 
     /// <summary>Go ToNQuads: sorted lines without URDNA2015 relabeling (canonical only with no blank nodes).</summary>
     public static List<string> ToNQuads(JToken doc) => SortNQuads(ToRdfNQuads(doc));
@@ -108,6 +141,7 @@ public static class SdJsonLd
     /// </summary>
     public static (List<string> NQuads, Dictionary<string, string> IdMap) CanonicalizeWithIdMap(JToken doc)
     {
+        RequireJsonStrings(doc, nameof(doc));
         return ContextBudget.Guard("canonicalize", () => Normalize(ToQuads(doc, strict: true, rejectDropped: true)), doc);
     }
 
@@ -148,5 +182,5 @@ public static class SdJsonLd
         return (lines, idMap);
     }
 
-    private static string StripBnodePrefix(string s) => s.StartsWith("_:") ? s.Substring(2) : s;
+    private static string StripBnodePrefix(string s) => s.StartsWith("_:", StringComparison.Ordinal) ? s.Substring(2) : s;
 }

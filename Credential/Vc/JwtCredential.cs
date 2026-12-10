@@ -207,7 +207,7 @@ public class JwtCredential : TokenCredential
         {
             var bytes = U.RawUrlDecode(parts[1]);
             payload = CredentialHelper.TryParseObject(bytes)
-                ?? throw new ArgumentException("failed to unmarshal payload: not a JSON object");
+                ?? throw new ArgumentException($"failed to unmarshal payload: {DidV2.Rfc8785.WhyNotAnObject(bytes)}");
             claims = JsonSerializer.SerializeToElement(payload, GoShape.Deep);
         }
         catch (FormatException e)

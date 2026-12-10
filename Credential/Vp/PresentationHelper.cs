@@ -59,7 +59,7 @@ internal static class PresentationHelper
 
     /// <summary>
     /// Verifies every embedded credential with the presentation's resolver and
-    /// leeway, then the caller's vc options (which therefore win).
+    /// leeway, then the caller's vc options (which therefore win, except that a base URL among them is ignored as in Go).
     /// </summary>
     public static void VerifyCredentials(PresentationData data, PresentationOptions options)
     {
@@ -71,9 +71,9 @@ internal static class PresentationHelper
 
         var forwarded = new List<CredentialOpt>
         {
-            options.Resolver != null
-                ? CredentialOpts.WithResolver(options.Resolver)
-                : CredentialOpts.WithBaseUrl(options.DidBaseUrl),
+            // Go always forwards the presentation's resolver (built from its base URL), so a base URL the caller adds
+            // to the credential options is never read: both SDKs consult the same registry.
+            CredentialOpts.WithResolver(options.RequireResolver()),
             CredentialOpts.WithLeeway(options.Leeway),
         };
         if (options.IsOffline) forwarded.Add(CredentialOpts.WithOffline());

@@ -1,6 +1,6 @@
 using System.Globalization;
-using System.IO.Compression;
 using Org.BouncyCastle.Utilities.Zlib;
+using Pila.CredentialSdk.DidComm.Credential.Common.Compression;
 using Pila.CredentialSdk.DidComm.Credential.Jose;
 
 namespace Pila.CredentialSdk.DidComm.Credential.DigitalCredential;
@@ -145,18 +145,11 @@ public sealed class StatusList
         _b[at] = (byte)((_b[at] & ~(Mask() << shift)) | (v << shift));
     }
 
-    /// <summary>lst: base64url(zlib(bytes)), best compression.</summary>
-    public string Encode()
-    {
-        // ZLibStream writes nothing at all for no input; this is the empty zlib stream.
-        if (_b.Length == 0) return JoseJson.EncodeSegment([0x78, 0xda, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
-        using var output = new MemoryStream();
-        using (var zlib = new ZLibStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
-        {
-            zlib.Write(_b, 0, _b.Length);
-        }
-        return JoseJson.EncodeSegment(output.ToArray());
-    }
+    /// <summary>
+    /// lst: base64url(zlib(bytes)) at the best compression level, the bytes Go's compress/zlib writes
+    /// (Common.Compression.GoFlate), so a signed status list token is byte for byte Go's.
+    /// </summary>
+    public string Encode() => JoseJson.EncodeSegment(Gzip.ZlibBestCompression(_b));
 
     /// <summary>Signs the list as a Status List Token (typ statuslist+jwt).</summary>
     public async Task<string> IssueTokenAsync(StatusListTokenClaims claims, IssuerSigningKey key, CancellationToken cancellationToken = default)

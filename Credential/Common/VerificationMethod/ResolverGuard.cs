@@ -13,9 +13,10 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 /// </summary>
 public static class ResolverGuard
 {
-    // ponytail: Go reads a body (and inflates a status list) without limit and dies on a hostile one. This ceiling
-    // only turns that into an error; callers set MaxResponseBytes / MaxListBytes for a real cap.
-    internal const int DefaultMaxBytes = 256 << 20;
+    // Go reads a body (and inflates a status list) without limit, and the owner's rule is that untrusted-fetch limits
+    // follow Go: no cap by default (a .NET array cannot pass int.MaxValue). Callers who want one set
+    // MaxResponseBytes / MaxListBytes.
+    internal const int DefaultMaxBytes = int.MaxValue;
 
     /// <summary>
     /// A GET as Go's http.Client does it, 200 only. With <paramref name="followRedirects"/> (the default client; a
@@ -25,14 +26,20 @@ public static class ResolverGuard
     internal static async Task<string> GetStringAsync(HttpClient client, string url, bool allowPrivateHosts,
         bool followRedirects, int maxBytes, string what, CancellationToken cancellationToken = default)
     {
+        // A caller's client cannot be inspected, and a strict check on the first URL alone would let it follow a
+        // redirect into the network unseen. So in strict mode redirects always go through the checked path, and a
+        // client that followed one itself is refused (its connections are the caller's to guard: pass a handler
+        // with AllowAutoRedirect off, ideally one from CreateGuardedHandler).
+        followRedirects |= !allowPrivateHosts;
         // HttpClient.Timeout stops at the headers under ResponseHeadersRead; one deadline covers the body too.
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(client.Timeout);
         ValidateUrl(url, allowPrivateHosts);
         using var response = followRedirects
-            ? await GoHttp.GetAsync(client, new Uri(url), cts.Token, next => ValidateUrl(next.OriginalString, allowPrivateHosts))
+            ? await GoHttp.GetAsync(client, new Uri(url), cts.Token, next => ValidateUrl(next.OriginalString, allowPrivateHosts),
+                refuseClientRedirects: !allowPrivateHosts)
                 .ConfigureAwait(false)
-            : await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            : await SendOnceAsync(client, new Uri(url), cts.Token).ConfigureAwait(false);
         if (response.StatusCode != HttpStatusCode.OK)
         {
             throw new HttpRequestException($"{what} API returned non-200 status: {(int)response.StatusCode}");
@@ -48,6 +55,58 @@ public static class ResolverGuard
             body.Write(buffer, 0, read);
         }
         return System.Text.Encoding.UTF8.GetString(body.GetBuffer(), 0, (int)body.Length);
+    }
+
+    private static async Task<HttpResponseMessage> SendOnceAsync(HttpClient client, Uri url, CancellationToken token)
+    {
+        using var request = GoHttp.NewGet(url);
+        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A handler that connects only to public addresses, judged where the socket is opened (after name resolution, on
+    /// every redirect and every attempt), so a DNS answer that changes between the URL check and the connection cannot
+    /// reach an internal host. It ignores the environment proxy, which would connect on its behalf and hide the address,
+    /// and leaves redirects to the caller. With <paramref name="allowPrivateHosts"/> it is a plain handler.
+    /// </summary>
+    public static SocketsHttpHandler CreateGuardedHandler(bool allowPrivateHosts)
+    {
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+        if (!allowPrivateHosts) GuardConnections(handler);
+        return handler;
+    }
+
+    // allowed is a test seam: the default is public addresses only, and a local stub needs one more.
+    // blocked builds the error for a host with no allowed address.
+    internal static void GuardConnections(SocketsHttpHandler handler, Func<IPAddress, bool>? allowed = null,
+        Func<string, Exception>? blocked = null)
+    {
+        handler.UseProxy = false;
+        handler.ConnectCallback = async (ctx, ct) =>
+        {
+            // A literal is judged as written: Dns refuses 0.0.0.0 with its own error.
+            var addrs = IPAddress.TryParse(ctx.DnsEndPoint.Host, out var literal)
+                ? [literal]
+                : await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct).ConfigureAwait(false);
+            var pub = addrs.Where(allowed ?? IsPublicAddress).ToArray();
+            if (pub.Length == 0)
+            {
+                throw blocked?.Invoke(ctx.DnsEndPoint.Host)
+                    ?? new InvalidOperationException($"host '{ctx.DnsEndPoint.Host}' has no public address");
+            }
+            Exception? last = null;
+            foreach (var a in pub)
+            {
+                var socket = new Socket(a.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await socket.ConnectAsync(new IPEndPoint(a, ctx.DnsEndPoint.Port), ct).ConfigureAwait(false);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch (Exception e) { socket.Dispose(); last = e; }
+            }
+            throw last!;
+        };
     }
 
     /// <summary>

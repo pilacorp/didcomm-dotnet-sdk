@@ -1,11 +1,15 @@
 # 3. Common support: .NET parity
 
-Deliberate differences outside the listed cases: JWT, SD-JWT and status list base64url stays strict (Go also
-accepts non-zero trailing bits and CR/LF; DID document JWKs and proof signatures are read as Go does); a JWT
-payload nested deeper than 64 or holding a lone surrogate is refused; an iat too large for a Go time (which Go
-reads as before any revocation) is rejected; signing refuses a keyCompromise method that has no "revoked" time;
-the HTTP resolver and status client keep the SSRF guard (private hosts) by default, and stop at 256 MiB where Go
-has no limit (set MaxResponseBytes / MaxListBytes for a tighter cap). Go's empty-array-becomes-null in SD-JWT
+Deliberate differences outside the listed cases: base64url in JWTs, SD-JWTs and status lists is read as Go reads it
+(Util.RawUrlDecode: non-zero trailing bits and CR/LF are accepted); a JSON document, a JWT payload included, nests up
+to 256 levels where Go allows 10000, and past that is refused as "nesting too deep" (a lone surrogate reads as U+FFFD,
+as Go); an iat too large for a Go time (which Go reads as before any revocation) is rejected; signing refuses a
+keyCompromise method that has no "revoked" time. Network fetches default to Go's behaviour: the HTTP resolver and the
+status client use allowPrivateHosts = true (any host, loopback and private ones included), follow redirects as Go's
+http.Client, and read a body without a size cap (set MaxResponseBytes / MaxListBytes, and
+CredentialSchemaValidator.MaxSchemaBytes for schemas, to have one; schemas also have no timeout). Strictness is opt-in:
+allowPrivateHosts: false dials public addresses only, on every connection and redirect, without the environment proxy,
+and refuses a caller's client that follows redirects on its own. Go's empty-array-becomes-null in SD-JWT
 reconstruction is mirrored.
 
 CM-A01 | ✅ same | SdJwtParityTests.Build_DisclosureShapes, Decoys; Common/SdJwt (Go verified .NET output); audit: compared with Go
@@ -19,7 +23,7 @@ CM-A08 | ✅ same | Jwt.JwtVerifier.Verify; JwtParityTests.Verify_GoTokens; audi
 CM-A09 | ✅ same | AlgES256K/AlgES256/AlgForKeyKind/VerifyEcdsa; Go ES256K.Sign is covered by Signers.DefaultProvider; audit: compared with Go
 CM-A10 | ✅ same | Signers.ISignerProvider, IAlgorithmProvider, SignerProvider.AlgorithmOf; verify34: compared with Go
 CM-A11 | ✅ same | Signers.DefaultProvider; SignerProviderTests.Default_SignsTheSameBytesAsGo; audit: compared with Go
-CM-A12 | ✅ same | Signers.P256Provider (ECDsa ctor, FromHex, FromFunc, PublicKey, NormalizeLowS); audit: compared with Go
+CM-A12 | ✅ same | Signers.P256Provider (ECDsa ctor, FromHex, FromFunc, PublicKey, NormalizeLowS); audit: compared with Go; P-256 private key hex strips only a lowercase 0x, as Go TrimPrefix: ReviewRound3Tests.P256Signer_StripsOnlyLowercase0x
 CM-A13 | ✅ same | Signers.RsaProvider; Go verified all six algs; verify34: compared with Go
 CM-A14 | ✅ same | DidDocument, VerificationMethodEntry, Jwk (n/e added), DidDocument.Parse; audit: compared with Go
 CM-A15 | ✅ same | IDidDocumentResolver.ResolveDocument(did, CancellationToken); ResolverCancellationTests; verify34: HTTP resolver and WithHTTPClient compared with Go
@@ -30,10 +34,10 @@ CM-A19 | ✅ same | ResolveSigningVm.Resolve/ResolveVerificationMethodUrlForKey/
 CM-A20 | ✅ same | RevocationReasons; audit: compared with Go
 CM-A21 | ✅ same | VerificationMethodMaterial; audit: compared with Go
 CM-A22 | ✅ same | Multikey (+ Util.Multibase); KeyAndVmParityTests.Multikeys_MatchGo; audit: compared with Go
-CM-A23 | ✅ same | StatusListClient; Verify34Tests (MaxResponseBytes, MaxListBytes, RequireData; 256 MiB ceiling where Go has none); verify34: compared with Go
+CM-A23 | ✅ same | StatusListClient; Verify34Tests (MaxResponseBytes, MaxListBytes, RequireData; no size cap by default, as Go); verify34: compared with Go
 CM-A24 | ✅ same | StatusListCredential* models; StatusGzipProofParityTests.StatusList_Fetch; verify34: compared with Go
 CM-A25 | ✅ same | Dto.Proof.FromMap/ToMap/Domains; StatusGzipProofParityTests.Proof_*; audit: compared with Go
-CM-A26 | ✅ same | Compression.Gzip; both directions with Go. A header with reserved flag bits is refused (Go ignores them); verify34: compared with Go
+CM-A26 | ✅ same | Compression.Gzip: compressed bytes are Go 1.26 compress/gzip's (a port of compress/flate, GoFlateTests.Compression_IsByteForByteGo: 250 inputs, levels 2-9, up to 17 MB); the reader walks members as Go (GoFlateTests.GzipReader_DecidesAsGo: 3382 flips, cuts and suffixes), so bytes after the last member and reserved header flags decide as in Go; both directions with Go; verify34: compared with Go
 CM-A27 | ✅ same | Util.TimeWrapper; Verify34Tests.TimeWrapper_* (deprecated aliases not ported); verify34: compared with Go
 CM-A28 | ✅ same | Util.SerializeTypes/SerializeContexts/MapSlice, Dto.Proof.SerializeProofs; verify34: compared with Go
 CM-A29 | ✅ same | GoJsonMapTests.CustomFieldHelpers_BehaveAsGo, ObjectHelpers_BehaveAsGo (expectations from Go v1.14.1); Util class; verify34: compared with Go
@@ -50,7 +54,7 @@ CM-010 | ✅ same | SdJwtParityTests.Build_RejectsBadPaths; audit: compared with
 CM-011 | ✅ same | SdJwtParityTests.Build_RejectsBadPaths; audit: compared with Go
 CM-012 | ✅ same | SdJwtParityTests.Build_PathSpacingParentChildOrderAndAlgorithms; audit: compared with Go
 CM-013 | ✅ same | SdJwtParityTests.Build_DisclosureShapes; audit: compared with Go
-CM-014 | ✅ same | SdJwtParityTests.Build_AcceptsJsonElementValues_AndDoesNotMutateInput; verify34: compared with Go
+CM-014 | ✅ same | SdJwtParityTests.Build_AcceptsJsonElementValues_AndDoesNotMutateInput; verify34: compared with Go; a parsed -0 and numbers above 2^63 print as Go float64 / uint64: ReviewRound3Tests.ParsedCredential_NumbersAreGoFloat64, ContentsBuiltFromIntegers_StayExact
 CM-015 | ✅ same | SdJwtParityTests.Build_PathSpacingParentChildOrderAndAlgorithms; audit: compared with Go
 CM-016 | ✅ same | SdJwtParityTests.Build_PathSpacingParentChildOrderAndAlgorithms; audit: compared with Go
 CM-017 | ✅ same | SdJwtParityTests.Build_ShuffleAndArrayDecoys, Reconstruct_GoIssuedPayload_MatchesGo; audit: compared with Go
@@ -148,7 +152,7 @@ CM-108 | ✅ same | SignerProviderTests.Rsa_SignsThePreHashedDigest; Go verified
 CM-109 | ✅ same | SignerProviderTests.Rsa_DefaultAndErrors; verify34: compared with Go
 CM-110 | ✅ same | SignerProviderTests.Rsa_DefaultAndErrors; verify34: compared with Go
 CM-111 | ✅ same | SignerProviderTests.Default_RefusesAShortDigest_AndDeclaresNoAlgorithm, P256_*; verify34: compared with Go
-CM-112 | ✅ same | HttpResolver_PathAndBody, Verify34Tests.DidResolver_FetchesAsGosHttpClient: redirects, gzip, no size cap, base + "/" as written. .NET blocks private hosts by default (gocompat owns that) and collapses a DID that is "." or ".."; verify34: compared with Go
+CM-112 | ✅ same | HttpResolver_PathAndBody, Verify34Tests.DidResolver_FetchesAsGosHttpClient: redirects, gzip, no size cap, base + "/" as written, userinfo as Basic authorization (StrictTransportTests for the opt-in guard). Private hosts are reachable by default, as Go; .NET collapses a DID that is "." or ".."; verify34: compared with Go
 CM-113 | ✅ same | KeyAndVmParityTests.HttpResolver_Rejects, HttpResolver_PathAndBody; verify34: compared with Go
 CM-114 | ✅ same | KeyAndVmParityTests.HttpResolver_ClientOverride_AndNullMembers; verify34: compared with Go
 CM-115 | ✅ same | KeyAndVmParityTests.StaticResolver; audit: compared with Go
@@ -198,18 +202,18 @@ CM-158 | ✅ same | StatusGzipProofParityTests.StatusList_BitsAndBounds; audit: 
 CM-159 | ✅ same | StatusGzipProofParityTests.StatusList_BitsAndBounds; audit: compared with Go
 CM-160 | ✅ same | Verify34Tests.StatusClient_ReadsAMissingDataAsGo_UnlessRequired. Duplicate "data" members: .NET takes the last, Go merges them; verify34: compared with Go
 CM-161 | ✅ same | Verify34Tests.StatusClient_ReadsAMissingDataAsGo_UnlessRequired (a response without "data" is read as Go reads it; StatusListClient.RequireData refuses it); verify34: compared with Go
-CM-162 | ✅ same | StatusGzipProofParityTests.StatusList_Fetch (.NET also refuses a response without "data"; Go reports not revoked); verify34: compared with Go
+CM-162 | ✅ same | StatusGzipProofParityTests.StatusList_Fetch (.NET also refuses a response without "data"; Go reports not revoked); verify34: compared with Go; member names fold as encoding/json (U+017F as s, U+212A as k): ReviewRound3Tests.StatusList_MemberWithLongS_IsReadAsRevocation_LikeGo
 CM-163 | ✅ same | ProofMapGoVectorTests (JsonMap now parses and writes proofs through Proof.FromMap/ToMap); audit: compared with Go
 CM-164 | ✅ same | ProofMapGoVectorTests (JsonMap now parses and writes proofs through Proof.FromMap/ToMap); audit: compared with Go
-CM-165 | ✅ same | StatusGzipProofParityTests.Proof_SetsNullsAndPrecedence, Proof_RoundTripsWhatItRead; audit: compared with Go
+CM-165 | ✅ same | StatusGzipProofParityTests.Proof_SetsNullsAndPrecedence, Proof_RoundTripsWhatItRead; audit: compared with Go; Proof.FromMap folds names like Go: ReviewRound3Tests.Proof_MemberWithLongS_FillsTheTypedMember_LikeGo
 CM-166 | ✅ same | StatusGzipProofParityTests.Proof_SetsNullsAndPrecedence, Proof_RoundTripsWhatItRead; verify34: compared with Go
 CM-167 | ✅ same | StatusGzipProofParityTests.Proof_SetsNullsAndPrecedence, Proof_RoundTripsWhatItRead; audit: compared with Go
 CM-168 | ✅ same | ProofMapGoVectorTests (JsonMap now parses and writes proofs through Proof.FromMap/ToMap); audit: compared with Go
 CM-169 | ✅ same | StatusGzipProofParityTests.Proof_SetsNullsAndPrecedence, Proof_RoundTripsWhatItRead; audit: compared with Go
 CM-170 | ✅ same | StatusGzipProofParityTests.Proof_SetsNullsAndPrecedence, Proof_RoundTripsWhatItRead; audit: compared with Go
 CM-171 | ✅ same | StatusGzipProofParityTests.Proof_SetsNullsAndPrecedence; verify34: compared with Go
-CM-172 | ✅ same | StatusGzipProofParityTests.Gzip_*; verify34: compared with Go
-CM-173 | ✅ same | StatusGzipProofParityTests.Gzip_*; audit: compared with Go
+CM-172 | ✅ same | StatusGzipProofParityTests.Gzip_*; verify34: compared with Go; GoFlateTests (bytes equal Go's)
+CM-173 | ✅ same | StatusGzipProofParityTests.Gzip_*; audit: compared with Go; GoFlateTests.GzipReader_DecidesAsGo, TrailingZeroBytesAfterTheLastMember_AreRefused
 CM-174 | ✅ same | StatusGzipProofParityTests.Gzip_*; verify34: compared with Go
 CM-175 | ✅ same | StatusGzipProofParityTests.Gzip_*; audit: compared with Go
 CM-176 | ✅ same | StatusGzipProofParityTests.Gzip_*; audit: compared with Go

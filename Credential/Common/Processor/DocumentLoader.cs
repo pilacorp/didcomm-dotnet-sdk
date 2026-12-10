@@ -76,7 +76,9 @@ public static class ContextFetcher
             catch (Exception e) { throw new ContextLoadException(e); }
             lock (Gate)
             {
-                if (Cache.Count >= MaxCachedContexts) Cache.Remove(Cache.Keys.First()); // evict rather than stop caching
+                // Evict rather than stop caching. Go deletes whichever entry map iteration yields first, which is random;
+                // here too, so that a few early entries cannot stay forever and a hostile few cannot pin the cache.
+                if (Cache.Count >= MaxCachedContexts) Cache.Remove(Cache.Keys.ElementAt(Random.Shared.Next(Cache.Count)));
                 Cache[key] = entry;
             }
         }
@@ -104,7 +106,9 @@ public static class ContextFetcher
         {
             if (requests > MaxContextRequests) throw new ContextRequestsException();
             using var req = new HttpRequestMessage(HttpMethod.Get, current);
-            req.Headers.TryAddWithoutValidation("Accept", "application/ld+json, application/json;q=0.9");
+            // What json-gold sends, and net/http's own User-Agent when none is set.
+            req.Headers.TryAddWithoutValidation("Accept", "application/ld+json, application/json;q=0.9, application/javascript;q=0.5, text/javascript;q=0.5, text/plain;q=0.2, */*;q=0.1");
+            req.Headers.TryAddWithoutValidation("User-Agent", "Go-http-client/1.1");
             using var resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
 
             // An alternate is loaded by following it, so it faces the scheme check too, on every response.
@@ -187,10 +191,11 @@ public static class ContextFetcher
         var links = new List<Link>();
         foreach (Match entry in Regex.Matches(header, @"(?:<[^>]*?>|""[^""]*?""|[^,])+"))
         {
-            var match = Regex.Match(entry.Value, @"\s*<([^>]*?)>\s*(?:;\s*(.*))?");
+            // json-gold's regexes run on RE2: \s is [\t\n\f\r ] and $ is the end of the text only.
+            var match = Regex.Match(entry.Value, @"[\t\n\f\r ]*<([^>]*?)>[\t\n\f\r ]*(?:;[\t\n\f\r ]*(.*))?");
             if (!match.Success) continue;
             var parameters = new Dictionary<string, string> { ["target"] = match.Groups[1].Value };
-            foreach (Match p in Regex.Matches(match.Groups[2].Value, @"(.*?)=(?:(?:""([^""]*?)"")|([^""]*?))\s*(?:(?:;\s*)|$)"))
+            foreach (Match p in Regex.Matches(match.Groups[2].Value, @"(.*?)=(?:(?:""([^""]*?)"")|([^""]*?))[\t\n\f\r ]*(?:(?:;[\t\n\f\r ]*)|\z)"))
             {
                 parameters[p.Groups[1].Value] = p.Groups[2].Value.Length > 0 ? p.Groups[2].Value : p.Groups[3].Value;
             }
@@ -211,41 +216,19 @@ public static class ContextFetcher
 
     public static bool IsHttp(Uri u) => u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps;
 
-    // A proxy would connect on its behalf and hide the address, so the default uses none. The address is
-    // judged where it is connected to: after DNS resolution, on every redirect and every attempt.
-    // allowed is a test seam: the default is public addresses only, and a local stub needs one more.
+    // The address is judged where it is connected to (ResolverGuard.GuardConnections: no proxy, after DNS resolution,
+    // on every redirect and every attempt).
     internal static HttpClient CreatePublicOnlyClient(Func<IPAddress, bool>? allowed = null)
     {
         var handler = new SocketsHttpHandler
         {
-            UseProxy = false,
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.GZip, // Go's transport asks for gzip and undoes it
             ConnectTimeout = TimeSpan.FromSeconds(5),
             MaxResponseHeadersLength = 64,
             PooledConnectionIdleTimeout = TimeSpan.FromSeconds(90),
-            ConnectCallback = async (ctx, ct) =>
-            {
-                // A literal is judged as written: Dns refuses 0.0.0.0 with its own error.
-                var addrs = IPAddress.TryParse(ctx.DnsEndPoint.Host, out var literal)
-                    ? [literal]
-                    : await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct).ConfigureAwait(false);
-                var pub = addrs.Where(allowed ?? ResolverGuard.IsPublicAddress).ToArray();
-                if (pub.Length == 0) throw new ContextAddressException();
-                Exception? last = null;
-                foreach (var a in pub)
-                {
-                    var socket = new Socket(a.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-                    try
-                    {
-                        await socket.ConnectAsync(new IPEndPoint(a, ctx.DnsEndPoint.Port), ct).ConfigureAwait(false);
-                        return new NetworkStream(socket, ownsSocket: true);
-                    }
-                    catch (Exception e) { socket.Dispose(); last = e; }
-                }
-                throw last!;
-            },
         };
+        ResolverGuard.GuardConnections(handler, allowed, _ => new ContextAddressException());
         return new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
     }
 }
@@ -261,10 +244,10 @@ public sealed class ContextBudget
     public const int MaxContextBytesPerOperation = 4 << 20;
 
     // Bundled W3C contexts resolve offline, from resources embedded in this assembly (Go: //go:embed), never
-    // from disk. They spend bytes, not loads. The keys are Go's wellKnownContexts (processor.go) and the files
-    // are Go's, except w3c.credential.v2.json (verifiableCredential drops "@type": "@id", "@container": "@graph"
-    // and the nulling "@context", as credential-typescript-sdk PR #11) and citizenship/v4rc1, bundled here only
-    // (the W3C ecdsa-sd-2023 vectors use it).
+    // from disk. They spend bytes, not loads. The keys are Go's wellKnownContexts (processor.go) and the files are
+    // Go's, byte for byte (w3c.credential.v2.json too: its verifiableCredential keeps "@type": "@id",
+    // "@container": "@graph" and the nulling "@context"), except citizenship/v4rc1, bundled here only (the W3C
+    // ecdsa-sd-2023 vectors use it).
     private static readonly Dictionary<string, string> WellKnown = new()
     {
         ["https://www.w3.org/2018/credentials/v1"] = "w3c.credential.v1.json",

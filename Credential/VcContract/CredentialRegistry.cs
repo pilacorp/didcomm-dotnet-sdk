@@ -90,9 +90,9 @@ public sealed class CredentialRegistry : IDisposable
         try
         {
             return string.IsNullOrEmpty(request.ContractAddress)
-                ? await IsRootAnchoredCoreAsync(txHash, Hex.ToAddress(request.IssuerAddress), root, null, ct)
+                ? await IsRootAnchoredCoreAsync(txHash, Hex.ToAddress(request.IssuerAddress), root, null, ct).ConfigureAwait(false)
                 : await IsRootAnchoredAtContractAsync(
-                    Hex.ToHex(txHash), request.IssuerAddress, root, request.ContractAddress, ct);
+                    Hex.ToHex(txHash), request.IssuerAddress, root, request.ContractAddress, ct).ConfigureAwait(false);
         }
         catch (CredentialRegistryException e) when (e.Error == CredentialRegistryError.TxReverted)
         {
@@ -106,7 +106,7 @@ public sealed class CredentialRegistry : IDisposable
     {
         Require32(root, nameof(root));
         return await IsRootAnchoredCoreAsync(
-            Hash32(txHash, "invalid tx hash"), Address(issuerAddress, "issuer"), root, null, ct);
+            Hash32(txHash, "invalid tx hash"), Address(issuerAddress, "issuer"), root, null, ct).ConfigureAwait(false);
     }
 
     /// <summary><see cref="IsRootAnchoredAsync"/> restricted to one emitter, which must already be trusted.</summary>
@@ -121,7 +121,7 @@ public sealed class CredentialRegistry : IDisposable
         }
         Require32(root, nameof(root));
         return await IsRootAnchoredCoreAsync(
-            Hash32(txHash, "invalid tx hash"), Address(issuerAddress, "issuer"), root, emitter, ct);
+            Hash32(txHash, "invalid tx hash"), Address(issuerAddress, "issuer"), root, emitter, ct).ConfigureAwait(false);
     }
 
     [Obsolete("The current contract has no verifyVC; use VerifyVcHashByTxAsync.")]
@@ -137,7 +137,7 @@ public sealed class CredentialRegistry : IDisposable
             AbiValue.Address(request.IssuerAddress),
             Uint256(request.TreeIndex),
             AbiValue.Bytes32(leaf),
-            AbiValue.Bytes32Array(proof.Select(p => Hex.ToHex(p)))), ct);
+            AbiValue.Bytes32Array(proof.Select(p => Hex.ToHex(p)))), ct).ConfigureAwait(false);
         return Bool(output, "verifyVC");
     }
 
@@ -148,7 +148,7 @@ public sealed class CredentialRegistry : IDisposable
         RequireContract("getTreeRoot");
         var output = await EthCallAsync("getTreeRoot", AbiCodec.EncodeFunction(
             "getTreeRoot(address,uint256)",
-            AbiValue.Address(Address(issuerAddress, "issuer")), Uint256(treeIndex)), ct);
+            AbiValue.Address(Address(issuerAddress, "issuer")), Uint256(treeIndex)), ct).ConfigureAwait(false);
         return output[..32];
     }
 
@@ -158,7 +158,7 @@ public sealed class CredentialRegistry : IDisposable
         RequireContract("treeExists");
         var output = await EthCallAsync("treeExists", AbiCodec.EncodeFunction(
             "treeExists(address,uint256)",
-            AbiValue.Address(Address(issuerAddress, "issuer")), Uint256(treeIndex)), ct);
+            AbiValue.Address(Address(issuerAddress, "issuer")), Uint256(treeIndex)), ct).ConfigureAwait(false);
         return Bool(output, "treeExists");
     }
 
@@ -171,7 +171,7 @@ public sealed class CredentialRegistry : IDisposable
     {
         var tx = Hash32(txHash, "invalid tx hash");
         var issuer = Address(issuerAddress, "issuer");
-        foreach (var log in await SuccessfulLogsAsync(tx, ct))
+        foreach (var log in await SuccessfulLogsAsync(tx, ct).ConfigureAwait(false))
         {
             if (log == null || !Trusts(log.Address)) continue;
             if (log.Topics.Length == 0 || Hex.ToHex(log.Topics[0]) != BatchTreesUpdated) continue;
@@ -197,7 +197,7 @@ public sealed class CredentialRegistry : IDisposable
         // The contract refuses an empty root, so no transaction can have anchored it: a verdict, not an error.
         if (root.All(b => b == 0)) return false;
 
-        foreach (var log in await SuccessfulLogsAsync(txHash, ct))
+        foreach (var log in await SuccessfulLogsAsync(txHash, ct).ConfigureAwait(false))
         {
             if (log == null) continue;
             // The emitter is checked before anything is decoded.
@@ -282,7 +282,7 @@ public sealed class CredentialRegistry : IDisposable
         (bool Success, List<ReceiptJson.Log?> Logs)? receipt;
         try
         {
-            var result = await RpcAsync("eth_getTransactionReceipt", [Hex.ToHex(txHash)], ct);
+            var result = await RpcAsync("eth_getTransactionReceipt", [Hex.ToHex(txHash)], ct).ConfigureAwait(false);
             receipt = result.ValueKind == JsonValueKind.Null ? null : ReceiptJson.Parse(result);
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
@@ -310,7 +310,7 @@ public sealed class CredentialRegistry : IDisposable
                 ["to"] = _contract!,
                 ["input"] = Hex.ToHex(input),
             };
-            var output = ReceiptJson.Data(await RpcAsync("eth_call", [call, "latest"], ct));
+            var output = ReceiptJson.Data(await RpcAsync("eth_call", [call, "latest"], ct).ConfigureAwait(false));
             if (output.Length == 0 || output.Length % 32 != 0)
             {
                 throw new FormatException($"improperly formatted output of {output.Length} bytes");
@@ -326,7 +326,7 @@ public sealed class CredentialRegistry : IDisposable
     private async Task<JsonElement> RpcAsync(string method, object[] parameters, CancellationToken ct)
     {
         var body = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method, @params = parameters });
-        using var document = JsonDocument.Parse(await JsonRpcTransport.SendAsync(_rpc, body, ct));
+        using var document = JsonDocument.Parse(await JsonRpcTransport.SendAsync(_rpc, body, ct).ConfigureAwait(false));
         var reply = document.RootElement;
         if (reply.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
         {

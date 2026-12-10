@@ -30,10 +30,23 @@ public sealed record VerifyOptions
     public TimeSpan? MaxKbAge { get; init; }
     /// <summary>How this verifier is named in the credential's aud.</summary>
     public string? CredentialAudience { get; init; }
-    /// <summary>Leeway on exp, nbf and the KB iat; null means 60 seconds, zero means none.</summary>
+    /// <summary>Leeway on exp, nbf, the KB iat and <see cref="RejectFutureIat"/>; null means 60 seconds, zero means none.</summary>
     public TimeSpan? ClockSkew { get; init; }
     /// <summary>Time of the check; null means now. Not passed to the status checker.</summary>
     public DateTimeOffset? Now { get; init; }
+    /// <summary>
+    /// Refuse (NotYetValid) a credential whose iat is later than the time of the check plus ClockSkew. RFC 7519 §4.1.6
+    /// sets no rule on a future iat, so by default one verifies (Go WithRejectFutureIAT). An absent or concealed iat
+    /// passes. An iat that is not a NumericDate is Malformed either way.
+    /// </summary>
+    public bool RejectFutureIat { get; init; }
+    /// <summary>
+    /// The caller's own check of iat (Go WithIATCheck), run after every check but status. It gets the iat the
+    /// credential shows, null when it shows none (absent, or concealed and not disclosed). Returning passes; throwing a
+    /// <see cref="DigitalCredentialException"/> refuses with its code; any other exception means iat could not be
+    /// checked: <see cref="DigitalCredentialCode.IatCheckFailed"/>, or cancellation when the token was cancelled.
+    /// </summary>
+    public Func<DateTimeOffset?, CancellationToken, Task>? IatCheck { get; init; }
     public IStatusChecker? StatusChecker { get; init; }
     /// <summary>Accept a credential with status without checking it.</summary>
     public bool SkipStatusCheck { get; init; }
@@ -113,7 +126,7 @@ public sealed partial class DcCredential
 
     /// <summary>
     /// Checks the credential (draft-ietf-oauth-sd-jwt-vc-19 §2.4). Order: options, structure and typ, iss and key,
-    /// signature, disclosures, exp/nbf/aud, vct and status shape, Key Binding, Type Metadata, status. Failures are
+    /// signature, disclosures, exp/nbf/iat/aud, vct and status shape, Key Binding, Type Metadata, IatCheck, status. Failures are
     /// <see cref="DigitalCredentialException"/> (the token is rejected), <see cref="DcPolicyException"/> (the caller
     /// is at fault) or <see cref="OperationCanceledException"/> (cancelled while a dependency ran). A concealed claim
     /// that was withheld (cnf, aud) is simply absent. That this issuer may issue this type is not checked.
@@ -132,7 +145,10 @@ public sealed partial class DcCredential
         {
             (issuerJwt, encoded, kbJwt) = SelectiveDisclosure.Split(Compact);
             header = Jws.UnverifiedHeader(issuerJwt);
-            if (!header.TypIs(TypDcSdJwt)) throw Reject(DigitalCredentialCode.TypInvalid, "typ is not dc+sd-jwt");
+            if (!header.TypIs(TypDcSdJwt))
+                throw Reject(DigitalCredentialCode.TypInvalid, header.TypIs("vc+sd-jwt")
+                    ? "typ is vc+sd-jwt, not dc+sd-jwt: a Verifiable Credential secured with SD-JWT (verify it with credential/vc), or an SD-JWT VC under the old typ, which is no longer allowed (the issuer reissues it as dc+sd-jwt)"
+                    : "typ is not dc+sd-jwt");
             // Only a string iss is decoded before the signature.
             var member = JoseJson.DecodeStringMember(Jws.UnverifiedPayload(issuerJwt), "iss");
             hasIss = member != null;
@@ -142,7 +158,7 @@ public sealed partial class DcCredential
         {
             throw Reject(DigitalCredentialCode.Malformed, e.Message, e);
         }
-        if (!Uris.StringOrUri(iss)) throw Reject(DigitalCredentialCode.Malformed, "iss is not a URI (RFC 3986)");
+        if (!Uris.StringOrUri(iss)) throw Reject(DigitalCredentialCode.Malformed, "iss is not a URI");
         if (o.AcceptedIssuers != null && !o.AcceptedIssuers.Contains(iss, StringComparer.Ordinal))
             throw Reject(DigitalCredentialCode.IssuerNotAccepted, "iss is not an accepted issuer");
 
@@ -229,9 +245,14 @@ public sealed partial class DcCredential
 
         var result = new VerifyResult { Claims = claims, Issuer = iss };
         StatusClaim status;
+        DateTimeOffset? iat;
         try
         {
             Jwt.CheckExpNbf(claims, policy.Now, policy.Skew);
+            // RFC 7519 §4.1.6: iat is a NumericDate. An absent or concealed iat is no fault.
+            iat = Jwt.DateClaim(claims, "iat");
+            if (o.RejectFutureIat && iat is { } issuedAt && issuedAt - policy.Now > policy.Skew)
+                throw new JoseException(JoseError.NotYetValid, $"iat {issuedAt:O} is later than the time of the check plus the clock skew");
             Jwt.CheckAud(claims, o.CredentialAudience ?? "");
             ReadTypes(claims, result);
             status = ReadStatus(claims);
@@ -254,6 +275,8 @@ public sealed partial class DcCredential
         await CheckTypeMetadataAsync(policy, recreated, kbJwt, result, cancellationToken).ConfigureAwait(false);
         if (o.ExtendedVctMatch && !TypeAccepted(o, result))
             throw Reject(DigitalCredentialCode.VctNotAccepted, "no vct, aka_vcts or extended type is accepted");
+
+        await CheckIatAsync(o, iat, cancellationToken).ConfigureAwait(false);
 
         if (!status.Present) return result;
         if (o.SkipStatusCheck)
@@ -428,6 +451,29 @@ public sealed partial class DcCredential
             throw Errors.Malformed("status.status_list.idx is absent or not a non-negative integer");
         if (!Uris.Check(uri)) throw Errors.Malformed("status.status_list.uri is not a URI");
         return new StatusClaim(true, new StatusRef(uri, index), pastLong);
+    }
+
+    private static async Task CheckIatAsync(VerifyOptions o, DateTimeOffset? iat, CancellationToken cancellationToken)
+    {
+        if (o.IatCheck == null) return;
+        try
+        {
+            await o.IatCheck(iat, cancellationToken).ConfigureAwait(false);
+        }
+        // A definite answer, whatever the token says.
+        catch (Exception e) when (Errors.Find<DigitalCredentialException>(e) is { } refused)
+        {
+            // Go errors.As: the rejection, wherever the function wrapped it.
+            throw refused;
+        }
+        catch (Exception e) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("dc: cancelled while checking iat", e, cancellationToken);
+        }
+        catch (Exception e)
+        {
+            throw Reject(DigitalCredentialCode.IatCheckFailed, "IatCheck: " + e.Message, e);
+        }
     }
 
     private static async Task<byte> CheckStatusAsync(Policy policy, StatusClaim status, string iss, CancellationToken cancellationToken)

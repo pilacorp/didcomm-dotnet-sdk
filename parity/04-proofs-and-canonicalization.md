@@ -33,7 +33,7 @@ DI-A29 | ✅ same | Crypto/RsaJwsVerifier; GoProofInteropTests jwsRS*/jwsPS* (Go
 DI-A30 | ✅ same | through JsonMap.VerifyProof only, with the added document binding; audit: compared with Go
 DI-A31 | ✅ same | GoCanonTests, EcdsaSdTests; audit: compared with Go
 DI-A32 | ✅ same | GoCanonTests, EcdsaSdTests; audit: compared with Go
-DI-A33 | ✅ same | Canonicalizer.CanonicalizeDocument; GoProofInteropTests.LegacyCanonicalization_MatchesGo; audit: compared with Go
+DI-A33 | ✅ same | Canonicalizer.CanonicalizeDocument (the lenient Hash() form; Go main #236 adds CanonicalizeDocumentLossless, lossless: true, for legacy hex and JWS2020: LegacyLosslessTests, GoJsonLdTests "lossless" column); GoProofInteropTests.LegacyCanonicalization_MatchesGo; audit: compared with Go
 DI-A34 | ✅ same | SdJsonLd; JsonMapBehaviourTests.Canonicalizers_HandleHostileShapes; audit: compared with Go
 DI-A35 | ✅ same | ProcessorBoundsTests; verify34: compared with Go
 DI-A36 | ✅ same | ProcessorBoundsTests; audit: compared with Go
@@ -68,7 +68,7 @@ DI-025 | ✅ same | GoProofInteropTests.ChangedProofOption_IsRejected, TamperedB
 DI-026 | ✅ same | JsonMapBehaviourTests.EcdsaRdfc_ProofValueForms; audit: compared with Go
 DI-027 | ✅ same | JsonMapBehaviourTests.EcdsaRdfc_ProofValueForms (secp256k1; a P-384 VM already fails in VerificationMethodMaterial); audit: compared with Go
 DI-028 | ✅ same | JsonMapBehaviourTests.EcdsaRdfc_ProofValueForms; audit: compared with Go
-DI-029 | ✅ same | GoProofInteropTests legacyP256/legacySecp (a P-384 legacy key is not parsed by VerificationMethodMaterial, owned by common); audit: compared with Go
+DI-029 | ✅ same | GoProofInteropTests legacyP256/legacySecp (a P-384 legacy key is not parsed by VerificationMethodMaterial, owned by common) Go main #236: a 65-byte value needs v in 0, 1, 27, 28 (LegacyLosslessTests.LegacyHex_RecoveryByte); audit: compared with Go
 DI-030 | ✅ same | JsonMapBehaviourTests.RevokedKey_IsRejectedByEverySuite; audit: compared with Go
 DI-031 | ✅ same | JsonMapBehaviourTests.Dispatch; audit: compared with Go
 DI-032 | ✅ same | JsonMapBehaviourTests.Dispatch; audit: compared with Go
@@ -130,7 +130,7 @@ DI-087 | ✅ same | JsonMapBehaviourTests.Secp256k1_SigningRefusals, Signing_Fai
 DI-088 | ✅ same | GoProofInteropTests.Secp256k1SuiteContext_MatchesGo; verify34: compared with Go
 DI-089 | ✅ same | GoProofInteropTests.Secp256k1SuiteContext_MatchesGo; verify34: compared with Go
 DI-090 | ✅ same | JsonMapBehaviourTests.Secp256k1_SigningRefusals, Signing_FailureLeavesTheDocumentUntouched; verify34: compared with Go
-DI-091 | ✅ same | GoProofInteropTests jws* (both directions with Go); audit: compared with Go
+DI-091 | ✅ same | GoProofInteropTests jws* (both directions with Go) Go main #236: payload is the lossless canonicalization; Jws2020EndToEndTests (Go-signed RS256 verifies, .NET-signed verified by Go main); audit: compared with Go
 DI-092 | ✅ same | GoProofInteropTests jws* (both directions with Go); verify34: compared with Go
 DI-093 | ✅ same | GoProofInteropTests jws* (both directions with Go); audit: compared with Go
 DI-094 | ✅ same | GoProofInteropTests jws* (both directions with Go); audit: compared with Go
@@ -141,7 +141,7 @@ DI-098 | ✅ same | JsonMapBehaviourTests.JsonWebSignature2020_Refusals; audit: 
 DI-099 | ✅ same | JsonMapBehaviourTests.JsonWebSignature2020_Refusals; verify34: compared with Go
 DI-100 | ✅ same | VC/VP AddProofByKey refuses an unknown key kind; SigningSuiteForKey too; verify34: compared with Go
 DI-101 | ✅ same | GoProofInteropTests jwtProof65 / jwtProof64kid; audit: compared with Go
-DI-102 | ✅ same | GoProofInteropTests jwtProof65 / jwtProof64kid; audit: compared with Go
+DI-102 | ✅ same | GoProofInteropTests jwtProof65 / jwtProof64kid Go main #236: the signature is decoded with strict base64url (LegacyLosslessTests.Signature_OnlyTheCanonicalSpellingVerifies); audit: compared with Go
 DI-103 | ✅ same | JsonMapBehaviourTests.JwtProof2020_IsBoundToItsDocument; audit: compared with Go
 DI-104 | ✅ same | GoProofInteropTests jwtProof65 / jwtProof64kid; audit: compared with Go
 DI-105 | ❌ differs | deliberate: .NET binds the token to the document (JsonMapBehaviourTests.JwtProof2020_*); verify34: compared with Go
@@ -217,10 +217,10 @@ DI-175 | ✅ same | GoCanonTests.Strict_MatchesGo (pathological IRIs: see notes)
 DI-176 | ✅ same | GoCanonTests.Strict_MatchesGo (pathological IRIs: see notes); audit: compared with Go
 DI-177 | ✅ same | GoCanonTests.Strict_MatchesGo (pathological IRIs: see notes); verify34: compared with Go
 DI-178 | ✅ same | GoCanonTests.Strict_MatchesGo (pathological IRIs: see notes); audit: compared with Go
-DI-179 | ✅ same | GoProofInteropTests.LegacyCanonicalization_MatchesGo, CanonicalizerGoParityTests; audit: compared with Go
-DI-180 | ✅ same | GoProofInteropTests.LegacyCanonicalization_MatchesGo, CanonicalizerGoParityTests; audit: compared with Go
-DI-181 | ✅ same | GoProofInteropTests.LegacyCanonicalization_MatchesGo, CanonicalizerGoParityTests; audit: compared with Go
-DI-182 | ✅ same | GoProofInteropTests.LegacyCanonicalization_MatchesGo, CanonicalizerGoParityTests; audit: compared with Go
+DI-179 | ✅ same | GoProofInteropTests.LegacyCanonicalization_MatchesGo, CanonicalizerGoParityTests (GoJsonLdTests: 710 documents, strict, legacy and lossless forms compared with Go main); audit: compared with Go
+DI-180 | ✅ same | GoProofInteropTests.LegacyCanonicalization_MatchesGo, CanonicalizerGoParityTests; audit: compared with Go; Go main #236: Hash() / CanonicalizeFull still drop it (Hash_StaysLenient); legacy hex and JsonWebSignature2020 refuse it, verify and sign (LegacyLosslessTests.LegacyHex_UndefinedTerm_IsNotVerified, Jws2020EndToEndTests.UndefinedTerm_IsNeitherSignedNorVerified)
+DI-181 | ✅ same | GoProofInteropTests.LegacyCanonicalization_MatchesGo, CanonicalizerGoParityTests (GoJsonLdTests: 710 documents, strict, legacy and lossless forms compared with Go main); audit: compared with Go
+DI-182 | ✅ same | GoProofInteropTests.LegacyCanonicalization_MatchesGo, CanonicalizerGoParityTests (GoJsonLdTests: 710 documents, strict, legacy and lossless forms compared with Go main); audit: compared with Go
 DI-183 | ✅ same | GoCanonTests.Urdna2015Suite_MatchesGo (62 inputs); verify34: compared with Go
 DI-184 | ✅ same | ProcessorBoundsTests; audit: compared with Go
 DI-185 | ✅ same | ProcessorBoundsTests; audit: compared with Go
@@ -261,25 +261,25 @@ DI-219 | ✅ same | GoProofInteropTests.VerifyJsonSignature_MatchesGo; audit: co
 DI-220 | ✅ same | GoProofInteropTests.VerifyJsonSignature_MatchesGo; audit: compared with Go
 DI-221 | ✅ same | GoProofInteropTests.VerifyJsonSignature_MatchesGo; audit: compared with Go
 DI-222 | ✅ same | GoProofInteropTests.VerifyJsonSignature_MatchesGo; audit: compared with Go
-DI-223 | ✅ same | JsonMapBehaviourTests.RawVerifiers, JsonWebSignature2020_Refusals; audit: compared with Go
+DI-223 | ✅ same | JsonMapBehaviourTests.RawVerifiers, JsonWebSignature2020_Refusals Go main #236: recovery byte of 65 bytes is 0, 1, 27 or 28 (LegacyLosslessTests.LegacyHex_RecoveryByte); audit: compared with Go
 DI-224 | ✅ same | JsonMapBehaviourTests.RawVerifiers, JsonWebSignature2020_Refusals; audit: compared with Go
 DI-225 | ✅ same | JsonMapBehaviourTests.RawVerifiers, JsonWebSignature2020_Refusals; verify34: compared with Go
 DI-226 | ✅ same | JsonMapBehaviourTests.RawVerifiers, JsonWebSignature2020_Refusals; verify34: compared with Go
-DI-227 | ✅ same | SchemaAndJcsTests; verify34: compared with Go
-DI-228 | ✅ same | SchemaAndJcsTests; verify34: compared with Go
-DI-229 | ✅ same | SchemaAndJcsTests; verify34: compared with Go
-DI-230 | ✅ same | SchemaAndJcsTests; verify34: compared with Go
-DI-231 | ✅ same | SchemaAndJcsTests.WithoutALoader_*: 57 reference forms compared with Go (all identical). No message repeats a file's content; 16 MiB and 10 s limits. Strictness: WithSchemaLoader (a $ref in its schemas then reaches public http(s) only, where Go would also read files)
-DI-232 | ✅ same | SchemaAndJcsTests; verify34: compared with Go
-DI-233 | ✅ same | VcContentAndOptionTests.SchemaValidation_* (custom loader; library is JsonSchema.Net, not gojsonschema); audit: compared with Go
-DI-234 | ✅ same | VcContentAndOptionTests.SchemaValidation_* (custom loader; library is JsonSchema.Net, not gojsonschema); audit: compared with Go
-DI-235 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers (hex floats and digit underscores stay rejected); audit: compared with Go
-DI-236 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers (hex floats and digit underscores stay rejected); audit: compared with Go
-DI-237 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers (hex floats and digit underscores stay rejected); audit: compared with Go
-DI-238 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers (hex floats and digit underscores stay rejected); audit: compared with Go
-DI-239 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers (hex floats and digit underscores stay rejected); audit: compared with Go
-DI-240 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers (hex floats and digit underscores stay rejected); audit: compared with Go
-DI-241 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers (hex floats and digit underscores stay rejected); audit: compared with Go
+DI-227 | ✅ same | SchemaAndJcsTests; verify34: compared with Go pattern, patternProperties and format regex follow Go RE2, $schema picks the draft, date year 0000: SchemaGoDifferentialTests (747 cases from gojsonschema), Re2GoTests (1573 patterns from regexp)
+DI-228 | ✅ same | SchemaAndJcsTests; verify34: compared with Go pattern, patternProperties and format regex follow Go RE2, $schema picks the draft, date year 0000: SchemaGoDifferentialTests (747 cases from gojsonschema), Re2GoTests (1573 patterns from regexp)
+DI-229 | ✅ same | SchemaAndJcsTests; verify34: compared with Go pattern, patternProperties and format regex follow Go RE2, $schema picks the draft, date year 0000: SchemaGoDifferentialTests (747 cases from gojsonschema), Re2GoTests (1573 patterns from regexp)
+DI-230 | ✅ same | SchemaAndJcsTests; verify34: compared with Go pattern, patternProperties and format regex follow Go RE2, $schema picks the draft, date year 0000: SchemaGoDifferentialTests (747 cases from gojsonschema), Re2GoTests (1573 patterns from regexp)
+DI-231 | ✅ same | SchemaAndJcsTests.WithoutALoader_*: 57 reference forms compared with Go (all identical). No message repeats a file's content; 16 MiB and 10 s limits. Strictness: WithSchemaLoader (a $ref in its schemas then reaches public http(s) only, where Go would also read files) pattern, patternProperties and format regex follow Go RE2, $schema picks the draft, date year 0000: SchemaGoDifferentialTests (747 cases from gojsonschema), Re2GoTests (1573 patterns from regexp)
+DI-232 | ✅ same | SchemaAndJcsTests; verify34: compared with Go pattern, patternProperties and format regex follow Go RE2, $schema picks the draft, date year 0000: SchemaGoDifferentialTests (747 cases from gojsonschema), Re2GoTests (1573 patterns from regexp)
+DI-233 | ✅ same | VcContentAndOptionTests.SchemaValidation_* (custom loader; library is JsonSchema.Net, not gojsonschema) pattern, patternProperties and format regex follow Go RE2, $schema picks the draft, date year 0000: SchemaGoDifferentialTests (747 cases from gojsonschema), Re2GoTests (1573 patterns from regexp); audit: compared with Go
+DI-234 | ✅ same | VcContentAndOptionTests.SchemaValidation_* (custom loader; library is JsonSchema.Net, not gojsonschema) pattern, patternProperties and format regex follow Go RE2, $schema picks the draft, date year 0000: SchemaGoDifferentialTests (747 cases from gojsonschema), Re2GoTests (1573 patterns from regexp); audit: compared with Go
+DI-235 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers, Rfc8785GoTests (1391 inputs, outputs and error texts from json-gold's canonicalizer; hex floats, digit underscores, inf and nan as strconv.ParseFloat; keys with invalid UTF-8 sort each bad byte as U+FFFD); audit: compared with Go
+DI-236 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers, Rfc8785GoTests (1391 inputs, outputs and error texts from json-gold's canonicalizer; hex floats, digit underscores, inf and nan as strconv.ParseFloat; keys with invalid UTF-8 sort each bad byte as U+FFFD); audit: compared with Go
+DI-237 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers, Rfc8785GoTests (1391 inputs, outputs and error texts from json-gold's canonicalizer; hex floats, digit underscores, inf and nan as strconv.ParseFloat; keys with invalid UTF-8 sort each bad byte as U+FFFD); audit: compared with Go
+DI-238 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers, Rfc8785GoTests (1391 inputs, outputs and error texts from json-gold's canonicalizer; hex floats, digit underscores, inf and nan as strconv.ParseFloat; keys with invalid UTF-8 sort each bad byte as U+FFFD); audit: compared with Go
+DI-239 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers, Rfc8785GoTests (1391 inputs, outputs and error texts from json-gold's canonicalizer; hex floats, digit underscores, inf and nan as strconv.ParseFloat; keys with invalid UTF-8 sort each bad byte as U+FFFD); audit: compared with Go
+DI-240 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers, Rfc8785GoTests (1391 inputs, outputs and error texts from json-gold's canonicalizer; hex floats, digit underscores, inf and nan as strconv.ParseFloat; keys with invalid UTF-8 sort each bad byte as U+FFFD); audit: compared with Go
+DI-241 | ✅ same | Rfc8785Tests, SchemaAndJcsTests.Jcs_Leftovers, Rfc8785GoTests (1391 inputs, outputs and error texts from json-gold's canonicalizer; hex floats, digit underscores, inf and nan as strconv.ParseFloat; keys with invalid UTF-8 sort each bad byte as U+FFFD); audit: compared with Go
 DI-242 | ✅ same | run with Go's examples/interop/verify.mjs and digitalbazaar/vc: Go- and .NET-issued credentials verify, a changed claim does not; verify34: compared with Go
 DI-243 | ✅ same | w3c/vc-di-ecdsa-test-suite run against both servers: same totals (rdfc 41 passed 1 pending, sd 47 passed 1 pending); same status codes on bad requests. /verify checks proofs only, as Go's; verify34: compared with Go
 DI-245 | ✅ same | CredentialRegistry.VerifyVcHashByTxAsync / VerifyVcHashOnChainAsync against a local RPC stub: same verdicts as Go; verify34: compared with Go
@@ -293,8 +293,10 @@ dotNetRDF is gone and credentials/v2 is Go's file again. What still differs, all
 
 - Strict canonicalization refuses what Go leaves out of the signed bytes: a property under a blank node label, an
   IRI json-gold drops, and any error inside the value of @set / @list (json-gold swallows it). Upstream bypass.
-- An @json value that is an array, null or a non-JSON string is refused. Go signs a fixed error text instead of
-  the value, so Go does not protect it at all. Upstream bug; such Go credentials do not verify here.
+- An @json value that is an array, null or a non-JSON string: strict canonicalization refuses it (Go signs a fixed
+  error text instead of the value, so it protects nothing; upstream bug). The lenient form (Hash(), legacy proofs)
+  writes json-gold's literal "JSON Canonicalization error ..." as Go does, so Go's anchored digests reproduce
+  (JsonLiteralGoTests, 90 values compared with Go main).
 - A @base that is not `scheme://authority...` in URL-safe ASCII is refused. Compaction leaves IRIs absolute
   where Go makes them relative to @base (same statements).
 - A number of 2^63 gives xsd:double, as Go on amd64 (Go on arm64 gives xsd:integer). -0.0 typed xsd:double
@@ -304,4 +306,9 @@ dotNetRDF is gone and credentials/v2 is Go's file again. What still differs, all
 - Go is not deterministic for interchangeable blank nodes (it can reject its own ecdsa-sd proof); .NET is.
 - Nested remote contexts follow Go's 1024-load limit; a thread whose stack cannot hold them gets ContextOverflowException.
 - credentialSchema: formats follow gojsonschema; email is a subset of net/mail (no comments), a number beyond
-  decimal range is refused (JsonSchema.Net reads numbers into System.Decimal).
+  decimal range is refused (JsonSchema.Net reads numbers into System.Decimal). Go's regexps (RE2) are run here
+  (Schema/Re2.cs, not .NET regex): a pattern is evaluated against the instance's strings and handed to the
+  library as an alternation of the matches. Gaps: \b and \B on a subject with non-ASCII text use a backtracking
+  engine with a 2 s limit; a pattern whose automaton .NET estimates above Go's own size limit is refused;
+  NonBacktracking's size threshold is raised for the process (AppContext REGEX_NONBACKTRACKING_MAX_AUTOMATA_SIZE)
+  unless the host set it; unicode.Version 15 tables (scripts embedded, categories from .NET).

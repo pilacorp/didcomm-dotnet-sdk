@@ -30,11 +30,17 @@ public static class Decryptor
         ("protected", GoShape.String), ("iv", GoShape.String), ("ciphertext", GoShape.String), ("tag", GoShape.String));
 
     /// <summary>
-    /// Opens a JWE made by <see cref="Encryptor.Encrypt"/> (or Go). The protected header is not
-    /// authenticated and is ignored. Malformed input throws <see cref="ArgumentException"/>,
-    /// <see cref="FormatException"/> or <see cref="CryptographicException"/>.
+    /// Opens a JWE made by <see cref="Encryptor.Encrypt(byte[], string)"/> (or Go) and reads the plaintext as UTF-8.
+    /// Go returns the plaintext bytes as they are; bytes that are not UTF-8 come back here as U+FFFD, so read a payload
+    /// that may be binary with <see cref="DecryptJweBytes"/>. The protected header is not authenticated and is ignored.
+    /// Malformed input throws <see cref="ArgumentException"/>, <see cref="FormatException"/> or
+    /// <see cref="CryptographicException"/>.
     /// </summary>
-    public static string DecryptJwe(string jweStr, byte[] sharedKey)
+    public static string DecryptJwe(string jweStr, byte[] sharedKey) =>
+        Encoding.UTF8.GetString(DecryptJweBytes(jweStr, sharedKey));
+
+    /// <summary>The plaintext bytes exactly, as <see cref="DecryptJwe"/> but without reading them as text.</summary>
+    public static byte[] DecryptJweBytes(string jweStr, byte[] sharedKey)
     {
         JsonNode? parsed;
         // System.Text.Json, as encoding/json: strict syntax and no number-to-string conversion.
@@ -60,12 +66,12 @@ public static class Decryptor
         }
     }
 
-    private static string Open(AesGcm gcm, byte[] iv, byte[] sealedBytes)
+    private static byte[] Open(AesGcm gcm, byte[] iv, byte[] sealedBytes)
     {
         if (sealedBytes.Length < TagSize) throw new CryptographicException("decryption failed: message too short");
         var body = sealedBytes.AsSpan(0, sealedBytes.Length - TagSize);
         var plaintext = new byte[body.Length];
         gcm.Decrypt(iv, body, sealedBytes.AsSpan(body.Length), plaintext);
-        return Encoding.UTF8.GetString(plaintext);
+        return plaintext;
     }
 }

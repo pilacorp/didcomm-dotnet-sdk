@@ -29,7 +29,7 @@ public static class Canonicalizer
         var documentWithoutProof = RemoveProofField(document);
         if (legacyStringScalars)
         {
-            return CanonicalizeDocument(documentWithoutProof);
+            return CanonicalizeDocument(documentWithoutProof, lossless: true);
         }
 
         // Go processor.Canonicalize: SafeMode (an undefined term fails instead of going unsigned), a dropped
@@ -39,19 +39,20 @@ public static class Canonicalizer
     }
 
     /// <summary>
-    /// Go processor.CanonicalizeDocument, the legacy lenient form for old hex proofs, JsonWebSignature2020 and
-    /// anchored hashes: scalars are typed strings/booleans, SafeMode is off (undefined terms are dropped) and an
-    /// empty result is accepted. The remote-context, term and blank-node bounds apply. The whole document,
-    /// proof included, is canonicalized. Never use it to issue Data Integrity proofs.
+    /// Go processor.CanonicalizeDocument, the legacy lenient form for anchored hashes: scalars are typed
+    /// strings/booleans, SafeMode is off (undefined terms are dropped) and an empty result is accepted. The remote-context, term and blank-node bounds apply. The whole document,
+    /// proof included, is canonicalized. Never use it to issue Data Integrity proofs. With <paramref name="lossless"/>
+    /// (Go CanonicalizeDocumentLossless, what legacy hex and JsonWebSignature2020 sign and verify) SafeMode is on
+    /// and a term no @context defines is an error instead of going unsigned; other bytes are the same.
     /// </summary>
-    public static byte[] CanonicalizeDocument(Dictionary<string, object?> document)
+    public static byte[] CanonicalizeDocument(Dictionary<string, object?> document, bool lossless = false)
     {
         ArgumentNullException.ThrowIfNull(document);
         var json = JsonSerializer.Serialize(CredentialHelper.StandardizeToJsonLd(document, legacyStringScalars: true), GoShape.Deep);
         var parsed = SdJsonLd.ParseJson(json);
         return ContextBudget.Guard("failed to normalize document", () =>
         {
-            var expanded = JsonLdExpander.Expand(parsed, ContextBudget.NewContext(parsed, safeMode: false));
+            var expanded = JsonLdExpander.Expand(parsed, ContextBudget.NewContext(parsed, safeMode: lossless));
             var quads = JsonLdToRdf.Convert(expanded, strict: false);
             return Encoding.UTF8.GetBytes(string.Concat(BlankNodeWork.Normalize(quads).Lines));
         }, parsed);

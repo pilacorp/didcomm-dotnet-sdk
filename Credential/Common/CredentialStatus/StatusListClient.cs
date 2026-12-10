@@ -69,7 +69,7 @@ public sealed class StatusListCredentialSubject
 /// Client for BitstringStatusList revocation/suspension checks, mirroring the Go
 /// credentialstatus package. The HTTP fetch is injectable so tests run fully
 /// offline; the default fetch is Go's: any http(s) host, redirects followed, a
-/// 10 s timeout, plus a response-size cap.
+/// 10 s timeout, no size cap.
 /// </summary>
 public sealed class StatusListClient
 {
@@ -84,10 +84,12 @@ public sealed class StatusListClient
     // url -> raw JSON body. Injected fetchers bypass the network and the guard entirely.
     private readonly Func<string, string> _fetch;
 
-    /// <summary>Largest response body read. Go has no limit.</summary>
+    internal HttpClient? Transport { get; }
+
+    /// <summary>Largest response body read. Go has no limit, so neither has the default.</summary>
     public int MaxResponseBytes { get; init; } = ResolverGuard.DefaultMaxBytes;
 
-    /// <summary>Largest inflated status list <see cref="FetchAndCheckRevocation"/> reads. Go has no limit.</summary>
+    /// <summary>Largest inflated status list <see cref="FetchAndCheckRevocation"/> reads. Go has no limit, so neither has the default.</summary>
     public int MaxListBytes { get; init; } = ResolverGuard.DefaultMaxBytes;
 
     /// <summary>
@@ -105,11 +107,13 @@ public sealed class StatusListClient
     /// </param>
     /// <param name="httpClient">
     /// Replaces the default transport (10 s timeout, redirects followed); null keeps it. A client given here keeps
-    /// its own redirect policy.
+    /// its own redirect policy. With allowPrivateHosts false the default transport dials public addresses only; a client
+    /// given here must do so itself (<see cref="ResolverGuard.CreateGuardedHandler"/>), and one that follows redirects
+    /// on its own is refused.
     /// </param>
     public StatusListClient(bool allowPrivateHosts = true, HttpClient? httpClient = null)
     {
-        var client = httpClient ?? GoHttp.DefaultClient;
+        var client = Transport = httpClient ?? (allowPrivateHosts ? GoHttp.DefaultClient : GoHttp.StrictClient);
         _fetch = url => ResolverGuard.GetStringAsync(client, url, allowPrivateHosts, httpClient == null,
             MaxResponseBytes, "status list credential").GetAwaiter().GetResult();
     }
@@ -141,7 +145,7 @@ public sealed class StatusListClient
         {
             foreach (var member in doc.RootElement.EnumerateObject())
             {
-                if (member.Name.Equals("data", StringComparison.OrdinalIgnoreCase) && member.Value.ValueKind == JsonValueKind.Object)
+                if (GoShape.EqualFold(member.Name, "data") && member.Value.ValueKind == JsonValueKind.Object)
                 {
                     dataRaw = member.Value.GetRawText();
                     hasData = true;

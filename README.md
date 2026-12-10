@@ -109,17 +109,20 @@ var strictStatus = new StatusListClient(allowPrivateHosts: false) { RequireData 
 credential.Verify(
     CredentialOpts.WithResolver(new VerificationMethodResolver(didServiceUrl, allowPrivateHosts: false)),
     CredentialOpts.WithStatusListClient(strictStatus),
+    CredentialOpts.WithSchemaValidation(),
     CredentialOpts.WithSchemaLoader(id => trustedSchemas[id]));
 ```
 
-- `allowPrivateHosts: false`: không gọi địa chỉ nội bộ / loopback.
+- `allowPrivateHosts: false`: không gọi địa chỉ nội bộ / loopback. Địa chỉ được kiểm tra ngay tại chỗ kết nối (không bị DNS rebinding, không đi qua proxy từ biến môi trường) và mọi lần redirect. Nếu truyền `httpClient` riêng thì client đó phải tự làm như vậy (`ResolverGuard.CreateGuardedHandler(false)`), và client tự theo redirect sẽ bị từ chối.
+- `WithSchemaValidation()`: không có tùy chọn này thì schema không được kiểm tra, `WithSchemaLoader` đứng một mình không có tác dụng.
 - `RequireData = true`: phản hồi status list thiếu `data` là lỗi (mặc định coi là chưa bị thu hồi).
-- `WithSchemaLoader`: không đọc file hay URL tùy ý do credential chỉ định.
+- `WithSchemaLoader`: (cùng `WithSchemaValidation()`) không đọc file hay URL tùy ý do credential chỉ định.
+- Giới hạn tải về (DID document, status list, schema) mặc định không có, như Go. Đặt `MaxResponseBytes` / `MaxListBytes` (resolver, status client) hoặc `CredentialSchemaValidator.MaxSchemaBytes` nếu cần giới hạn.
 - `Ecdh.GetFromKeys(..., refuseZeroKey: true)`: từ chối private key cho ra shared secret toàn số 0.
 
 ## Ví dụ xử lý Verifiable Credential
 
-Đoạn mã dưới đây minh họa: parse VC dạng JSON, parse VC dạng JWT, và tạo VC JSON/JWT rồi ký bằng khóa riêng. (Bật kiểm tra schema bằng `CredentialOpts.WithSchemaValidation()`. Mặc định schema được tải theo `credentialSchema.id` (URL hoặc `file://`), giống Go SDK; dùng `WithSchemaLoader` nếu credential đến từ bên ngoài.)
+Đoạn mã dưới đây minh họa: parse VC dạng JSON, parse VC dạng JWT, và tạo VC JSON/JWT rồi ký bằng khóa riêng. (Schema chỉ được kiểm tra khi bật `CredentialOpts.WithSchemaValidation()`; khi đó, mặc định schema được tải theo `credentialSchema.id` (URL hoặc `file://`), giống Go SDK; dùng `WithSchemaLoader` nếu credential đến từ bên ngoài.)
 
 ```csharp
 using System.Text;

@@ -37,7 +37,8 @@ public static class EcdsaSd
     private static readonly byte[] P256PrivMulticodec = { 0x86, 0x26 }; // p256-priv 0x1306
 
     private static readonly Regex UrnBnidRe = new(@"<urn:bnid:([^>]+)>", RegexOptions.Compiled);
-    private static readonly Regex BnodeRe = new(@"_:([^\s]+)", RegexOptions.Compiled);
+    // RE2's \s is [\t\n\f\r ] only; .NET's would also end a label at U+00A0, U+3000 and the like.
+    private static readonly Regex BnodeRe = new(@"_:([^\t\n\f\r ]+)", RegexOptions.Compiled);
 
     // ---------------------------------------------------------------- public API
 
@@ -52,6 +53,8 @@ public static class EcdsaSd
     /// </summary>
     public static string CreateBaseProof(JObject document, JObject proofConfig, string[] mandatoryPointers, string issuerPrivHex)
     {
+        SdJsonLd.RequireJsonStrings(document, nameof(document));
+        SdJsonLd.RequireJsonStrings(proofConfig, nameof(proofConfig));
         CheckPointers(document, mandatoryPointers);
         return CreateBaseProofUnchecked(document, proofConfig, mandatoryPointers, issuerPrivHex);
     }
@@ -63,6 +66,8 @@ public static class EcdsaSd
     public static string CreateBaseProof(JObject document, JObject proofConfig, string[] mandatoryPointers,
         Func<byte[], byte[]> issuerSign, ECPublicKeyParameters? issuerPub = null)
     {
+        SdJsonLd.RequireJsonStrings(document, nameof(document));
+        SdJsonLd.RequireJsonStrings(proofConfig, nameof(proofConfig));
         CheckPointers(document, mandatoryPointers);
         var eph = GenerateP256();
         return BuildBaseProof(document, proofConfig, mandatoryPointers, RandomNumberGenerator.GetBytes(32),
@@ -97,6 +102,8 @@ public static class EcdsaSd
     public static string CreateBaseProofDeterministic(JObject document, JObject proofConfig, string[] mandatoryPointers,
         byte[] hmacKey, string ephemeralPrivHex, string issuerPrivHex)
     {
+        SdJsonLd.RequireJsonStrings(document, nameof(document));
+        SdJsonLd.RequireJsonStrings(proofConfig, nameof(proofConfig));
         CheckPointers(document, mandatoryPointers);
         var eph = P256FromPrivHex(ephemeralPrivHex);
         var ephPub = PubToMultikeyBytes(eph.Pub);
@@ -114,6 +121,7 @@ public static class EcdsaSd
     /// </summary>
     public static (JObject RevealDoc, string ProofValue) DeriveProof(JObject document, string baseProofValue, string[] selectivePointers)
     {
+        SdJsonLd.RequireJsonStrings(document, nameof(document));
         CheckPointers(document, selectivePointers);
         var dd = CreateDisclosureData(document, baseProofValue, selectivePointers);
         var proofValue = SerializeDisclosureProofValue(dd.BaseSignature, dd.PublicKey, dd.Signatures, dd.LabelMap, dd.MandatoryIndexes);
@@ -128,6 +136,8 @@ public static class EcdsaSd
     /// </summary>
     public static void VerifyProof(JObject document, JObject proofConfig, string proofValue, ECPublicKeyParameters issuerPub)
     {
+        SdJsonLd.RequireJsonStrings(document, nameof(document));
+        SdJsonLd.RequireJsonStrings(proofConfig, nameof(proofConfig));
         if (TryDecodeProofValue(proofValue, BaseProofHeader, out _))
         {
             VerifyBaseProof(document, proofConfig, proofValue, issuerPub);
@@ -174,6 +184,7 @@ public static class EcdsaSd
 
     private static DisclosureData CreateDisclosureData(JObject document, string baseProofValue, string[] selectivePointers)
     {
+        SdJsonLd.RequireJsonStrings(document, nameof(document));
         var bp = ParseBaseProofValue(baseProofValue);
 
         var combined = bp.MandatoryPointers.Concat(selectivePointers).ToArray();
@@ -423,7 +434,7 @@ public static class EcdsaSd
             else
             {
                 var id = idTok.Value<string>()!;
-                if (id.StartsWith("_:"))
+                if (id.StartsWith("_:", StringComparison.Ordinal))
                 {
                     node["@id"] = l.Prefix + id.Substring(2);
                 }
@@ -629,7 +640,7 @@ public static class EcdsaSd
         if (m["id"] is JValue { Type: JTokenType.String } idVal)
         {
             var id = idVal.Value<string>()!;
-            if (!id.StartsWith("_:"))
+            if (!id.StartsWith("_:", StringComparison.Ordinal))
             {
                 sel["id"] = id;
             }
@@ -900,8 +911,8 @@ public static class EcdsaSd
         var outMap = new SortedDictionary<ulong, byte[]>();
         foreach (var kv in labelMap)
         {
-            var num = ulong.Parse(kv.Key.StartsWith("c14n") ? kv.Key.Substring(4) : kv.Key);
-            outMap[num] = Base64UrlDecode(kv.Value.StartsWith("u") ? kv.Value.Substring(1) : kv.Value);
+            var num = ulong.Parse(kv.Key.StartsWith("c14n", StringComparison.Ordinal) ? kv.Key.Substring(4) : kv.Key, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture);
+            outMap[num] = Base64UrlDecode(kv.Value.StartsWith("u", StringComparison.Ordinal) ? kv.Value.Substring(1) : kv.Value);
         }
         return outMap;
     }
@@ -998,7 +1009,7 @@ public static class EcdsaSd
 
     private static (ECPrivateKeyParameters Priv, ECPublicKeyParameters Pub) P256FromPrivHex(string privHex)
     {
-        var hex = privHex.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? privHex[2..] : privHex;
+        var hex = privHex.StartsWith("0x", StringComparison.Ordinal) ? privHex[2..] : privHex;
         var d = new BcBigInteger(1, Convert.FromHexString(hex));
         var priv = new ECPrivateKeyParameters("EC", d, Domain());
         var curve = Curve();

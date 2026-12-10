@@ -195,3 +195,7 @@ JO-159 | ✅ same | differential vs Go; SdJwtTests.KbCallerFaults
 JO-160 | ✅ same | differential vs Go; SdJwtTests.KbCallerFaults
 JO-161 | ✅ same | differential vs Go; SdJwtTests.KbCallerFaults
 JO-162 | ✅ same | differential vs Go; JsonTests.ErrorTextQuotesAndCuts
+
+Go main after v1.14.1 (efc0bc9): jose changed in two texts only (git diff v1.14.1 origin/main -- jose); the reference has no IDs for them.
+
+JO-M01 | ✅ same | Go 14e0fa1: EncodeJSON (non-UTF-8 from a Marshaler) and the secp256k1 JWK alg, use and key_ops errors no longer cite RFC 8259 or RFC 8812/7517; the .NET texts never did (JsonTests.ErrorTextQuotesAndCuts, JwtJwkTests). No behaviour changed.

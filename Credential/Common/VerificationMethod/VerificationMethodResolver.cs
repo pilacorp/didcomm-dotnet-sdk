@@ -17,8 +17,10 @@ public class VerificationMethodResolver : IDidDocumentResolver
     private readonly bool _allowPrivateHosts;
     private readonly HttpClient _httpClient;
 
+    internal HttpClient Transport => _httpClient;
+
     /// <summary>
-    /// Largest response body read. Go has no limit; set this (for example 1 &lt;&lt; 20) to refuse large documents.
+    /// Largest response body read. Go has no limit, so neither has the default; set this (for example 1 &lt;&lt; 20) to refuse large documents.
     /// </summary>
     public int MaxResponseBytes { get; init; } = ResolverGuard.DefaultMaxBytes;
 
@@ -30,13 +32,15 @@ public class VerificationMethodResolver : IDidDocumentResolver
     /// </param>
     /// <param name="httpClient">
     /// Replaces the default transport (10 s timeout, redirects followed); null keeps it. A client given here keeps
-    /// its own redirect policy, so pass one with AllowAutoRedirect off to refuse redirects.
+    /// its own redirect policy, so pass one with AllowAutoRedirect off to refuse redirects. With allowPrivateHosts
+    /// false the default transport dials public addresses only; a client given here must do so itself
+    /// (<see cref="ResolverGuard.CreateGuardedHandler"/>), and one that follows redirects on its own is refused.
     /// </param>
     public VerificationMethodResolver(string baseUrl, bool allowPrivateHosts = true, HttpClient? httpClient = null)
     {
         _baseUrl = baseUrl;
         _allowPrivateHosts = allowPrivateHosts;
-        _httpClient = httpClient ?? GoHttp.DefaultClient;
+        _httpClient = httpClient ?? (allowPrivateHosts ? GoHttp.DefaultClient : GoHttp.StrictClient);
     }
 
     /// <summary>
@@ -47,48 +51,6 @@ public class VerificationMethodResolver : IDidDocumentResolver
 
     public DidDocument ResolveDocument(string did, CancellationToken cancellationToken) =>
         ResolveToDocAsync(did, cancellationToken).GetAwaiter().GetResult();
-
-    /// <summary>
-    /// Gets the public key in hex format for a given verification method URL.
-    /// </summary>
-    public async Task<string> GetPublicKeyAsync(string verificationMethodUrl)
-    {
-        // Extract DID from verification method URL
-        var parts = verificationMethodUrl.Split('#');
-        if (parts.Length == 0 || string.IsNullOrEmpty(parts[0]))
-        {
-            throw new ArgumentException($"Invalid verification method URL, could not extract DID: {verificationMethodUrl}");
-        }
-
-        var did = parts[0];
-
-        // Resolve DID document
-        var doc = await ResolveToDocAsync(did);
-
-        // Find matching verification method
-        foreach (var vm in doc.VerificationMethod ?? [])
-        {
-            if (vm.Id == verificationMethodUrl)
-            {
-                // Format publicKeyHex
-                if (!string.IsNullOrEmpty(vm.PublicKeyHex))
-                {
-                    return Pila.CredentialSdk.DidComm.Credential.Common.Util.Util.RemoveHexPrefix(vm.PublicKeyHex);
-                }
-
-                // Format publicKeyJwk
-                if (vm.PublicKeyJwk != null)
-                {
-                    // Convert JWK to hex format
-                    return JwkToHex(vm.PublicKeyJwk);
-                }
-
-                throw new InvalidOperationException($"No public key found in verification method '{verificationMethodUrl}'");
-            }
-        }
-
-        throw new InvalidOperationException($"Verification method '{verificationMethodUrl}' not found in DID document");
-    }
 
     public Task<VerificationMethodEntry> FindVerificationMethodAsync(string verificationMethodUrl)
     {
@@ -108,7 +70,7 @@ public class VerificationMethodResolver : IDidDocumentResolver
 
     private async Task<VerificationMethodEntry> FindInDocAsync(string did, string verificationMethodUrl)
     {
-        var doc = await ResolveToDocAsync(did);
+        var doc = await ResolveToDocAsync(did).ConfigureAwait(false);
         foreach (var vm in doc.VerificationMethod ?? [])
         {
             if (vm.Id == verificationMethodUrl)
@@ -117,37 +79,6 @@ public class VerificationMethodResolver : IDidDocumentResolver
             }
         }
         throw new InvalidOperationException($"Verification method '{verificationMethodUrl}' not found in DID document");
-    }
-
-    /// <summary>
-    /// Gets the default public key for an issuer DID.
-    /// </summary>
-    public async Task<string> GetDefaultPublicKeyAsync(string issuer)
-    {
-        // Resolve DID document
-        var doc = await ResolveToDocAsync(issuer);
-
-        if (doc.VerificationMethod?.Count > 0)
-        {
-            var vm = doc.VerificationMethod[0];
-
-            // Format publicKeyHex
-            if (!string.IsNullOrEmpty(vm.PublicKeyHex))
-            {
-                return Pila.CredentialSdk.DidComm.Credential.Common.Util.Util.RemoveHexPrefix(vm.PublicKeyHex);
-            }
-
-            // Format publicKeyJwk
-            if (vm.PublicKeyJwk != null)
-            {
-                // Convert JWK to hex format
-                return JwkToHex(vm.PublicKeyJwk);
-            }
-
-            throw new InvalidOperationException($"No public key found in verification method for DID '{issuer}'");
-        }
-
-        throw new InvalidOperationException($"Verification method not found in DID '{issuer}' document");
     }
 
     /// <summary>
@@ -162,7 +93,7 @@ public class VerificationMethodResolver : IDidDocumentResolver
         // The DID is escaped into the path, so it cannot alter the host. Base and path are joined as Go joins them.
         var apiUrl = $"{_baseUrl}/{PathEscape(did)}";
         return DidDocument.Parse(await ResolverGuard.GetStringAsync(_httpClient, apiUrl, _allowPrivateHosts,
-            _httpClient == GoHttp.DefaultClient, MaxResponseBytes, "DID resolver",
+            _httpClient == GoHttp.DefaultClient || _httpClient == GoHttp.StrictClient, MaxResponseBytes, "DID resolver",
             cancellationToken).ConfigureAwait(false));
     }
 
@@ -170,36 +101,6 @@ public class VerificationMethodResolver : IDidDocumentResolver
     private static string PathEscape(string segment) => Uri.EscapeDataString(segment)
         .Replace("%3A", ":").Replace("%40", "@").Replace("%26", "&")
         .Replace("%3D", "=").Replace("%2B", "+").Replace("%24", "$");
-
-    /// <summary>
-    /// Converts a JWK to hex format for secp256k1 keys.
-    /// </summary>
-    private static string JwkToHex(Jwk jwk)
-    {
-        if (jwk.Crv != "secp256k1")
-        {
-            throw new NotSupportedException($"Unsupported curve: {jwk.Crv}");
-        }
-        var publicKey = VerificationMethodMaterial.EcPublicKeyFromJwk(jwk);
-        return Convert.ToHexString(publicKey.Q.GetEncoded(false)).ToLowerInvariant();
-    }
-
-    /// <summary>
-    /// Verifies if the provided private key matches the public key associated with the given verification method.
-    /// </summary>
-    public async Task<bool> CheckVerificationMethodAsync(string privateKeyHex, string verificationMethod)
-    {
-        if (string.IsNullOrEmpty(privateKeyHex) || string.IsNullOrEmpty(verificationMethod))
-        {
-            throw new ArgumentException("Private key or verification method is empty");
-        }
-
-        // Get public key from verification method
-        var publicKey = await GetPublicKeyAsync(verificationMethod);
-
-        // Verify key pair
-        return EcdsaKeyVerifier.VerifyKeyPairFromHex(Util.Util.RemoveHexPrefix(privateKeyHex), publicKey);
-    }
 
 }
 

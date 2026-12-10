@@ -106,7 +106,7 @@ public sealed partial class DcCredential
         if (string.IsNullOrEmpty(request.Vct)) throw Errors.Invalid("dc: Vct is required");
         var issuer = request.Issuer ?? "";
         if (!IsUtf8(request.Vct) || !IsUtf8(issuer)) throw Errors.Invalid("dc: Vct or Issuer is not valid Unicode");
-        if (!Uris.StringOrUri(issuer)) throw Errors.Invalid("dc: Issuer holds \":\" and is not a URI (RFC 3986)");
+        if (!Uris.StringOrUri(issuer)) throw Errors.Invalid("dc: Issuer holds \":\" and is not a URI; use a URI, or a name with no \":\"");
         // Each claim has one source.
         foreach (var (name, fieldSet) in new[]
         {
@@ -125,7 +125,7 @@ public sealed partial class DcCredential
             }
             catch (JoseException)
             {
-                throw Errors.Invalid($"dc: Claims \"{name}\" is not a NumericDate (RFC 7519 §2)");
+                throw Errors.Invalid($"dc: Claims \"{name}\" is not a NumericDate; give a number of seconds, or set the field");
             }
         }
         if (claims.TryGetValue("aka_vcts", out var aka) && CheckAkaVcts(aka, request.Vct) is { } why)
@@ -177,10 +177,10 @@ public sealed partial class DcCredential
         foreach (var path in request.Disclose ?? [])
         {
             if (path is { Count: > 0 } && path[0] is string first && NeverDisclosable.Contains(first))
-                throw Errors.Invalid($"dc: draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3 forbids concealing {first}");
+                throw Errors.Invalid($"dc: Disclose: {first} cannot be concealed");
         }
         if (request.Disclose is not { Count: > 0 } && request.MinDigests > 0)
-            throw Errors.Invalid("dc: MinDigests with no Disclose path would add _sd with no selectively disclosable claim");
+            throw Errors.Invalid("dc: MinDigests with no Disclose path: _sd is not allowed when no claim is selectively disclosable");
         if (request.TypeMetadata is { } metadata)
         {
             if (metadata.Vct != request.Vct) throw Errors.Invalid("dc: TypeMetadata is not the Type Metadata of Vct");
@@ -189,7 +189,7 @@ public sealed partial class DcCredential
         }
         // RFC 7800 §3: iss or sub beside cnf.
         if ((claims.ContainsKey("cnf") || request.HolderKey != null) && !claims.ContainsKey("sub") && issuer == "")
-            throw Errors.Invalid("dc: a credential with cnf needs iss or sub (RFC 7800 §3)");
+            throw Errors.Invalid("dc: a credential with cnf needs iss or sub; set Issuer, or sub in Claims");
     }
 
     // Unpaired surrogates are the .NET form of Go's invalid UTF-8: the encoder would sign U+FFFD in their place.

@@ -15,7 +15,7 @@ public static class P256Signer
         {
             throw new ArgumentException("digest must be 32 bytes");
         }
-        var hex = privateKeyHex.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+        var hex = privateKeyHex.StartsWith("0x", StringComparison.Ordinal)
             ? privateKeyHex[2..]
             : privateKeyHex;
         var d = new BigInteger(1, Convert.FromHexString(hex));
@@ -44,7 +44,7 @@ public static class P256Signer
 
     public static ECPublicKeyParameters PublicFromPrivate(string privateKeyHex)
     {
-        var hex = privateKeyHex.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+        var hex = privateKeyHex.StartsWith("0x", StringComparison.Ordinal)
             ? privateKeyHex[2..]
             : privateKeyHex;
         var d = new BigInteger(1, Convert.FromHexString(hex));

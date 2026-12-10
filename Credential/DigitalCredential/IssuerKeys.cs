@@ -22,7 +22,11 @@ public interface IIssuerKeyResolver
 
 public sealed class IssuerNotSupportedException : Exception
 {
-    public IssuerNotSupportedException(string message, Exception? inner = null) : base("issuerkey: issuer not supported: " + message, inner) { }
+    public IssuerNotSupportedException(string message, Exception? inner = null) : base("issuerkey: issuer not supported: " + message, inner) =>
+        Reason = message;
+
+    /// <summary>The text after "issuer not supported": why this resolver does not cover the issuer, "" when it says none.</summary>
+    public string Reason { get; }
 }
 
 public sealed class NoUsableKeyException : Exception
@@ -50,13 +54,17 @@ public static class IssuerKeys
         }
         else
         {
-            if (keys.Count != 1) throw new InvalidOperationException($"issuerkey: no header kid and {keys.Count} keys, want 1");
+            if (keys.Count != 1) throw new InvalidOperationException($"issuerkey: the token has no kid and the resolver returned {keys.Count} keys; the issuer must set kid when it signs");
             key = keys[0]?.PublicKey;
         }
         return key ?? throw new InvalidOperationException("issuerkey: the selected key is nil");
     }
 
-    /// <summary>Asks in order; only <see cref="IssuerNotSupportedException"/> moves on (Go issuerkey.Multi).</summary>
+    /// <summary>
+    /// Asks in order; only <see cref="IssuerNotSupportedException"/> moves on (Go issuerkey.Multi). When none accepts
+    /// the issuer, the text of the result holds the reason each resolver gave: only a resolver knows what it reads, and
+    /// so what the caller has to supply instead.
+    /// </summary>
     public static IIssuerKeyResolver Chain(params IIssuerKeyResolver[] resolvers)
     {
         if (resolvers is not { Length: > 0 } || resolvers.Any(r => r == null))
@@ -68,6 +76,7 @@ public static class IssuerKeys
     {
         public async Task<IReadOnlyList<IssuerPublicKey>> GetKeysAsync(string iss, CancellationToken cancellationToken = default)
         {
+            var reasons = new List<string>();
             foreach (var r in resolvers)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -75,11 +84,12 @@ public static class IssuerKeys
                 {
                     return await r.GetKeysAsync(iss, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception e) when (Errors.Find<IssuerNotSupportedException>(e) != null)
+                catch (Exception e) when (Errors.Find<IssuerNotSupportedException>(e) is { } refused)
                 {
+                    if (refused.Reason != "") reasons.Add(refused.Reason);
                 }
             }
-            throw new IssuerNotSupportedException("no resolver accepts this issuer");
+            throw new IssuerNotSupportedException("no resolver accepts this issuer" + (reasons.Count == 0 ? "" : ": " + string.Join("; ", reasons)));
         }
     }
 }

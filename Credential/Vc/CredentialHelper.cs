@@ -81,7 +81,9 @@ internal static class CredentialHelper
             .ToDictionary(g => g.Key, g => FromElement(g.Last().Value)),
         JsonValueKind.Array => e.EnumerateArray().Select(FromElement).ToList(),
         JsonValueKind.String => e.GetString(),
-        JsonValueKind.Number => e.TryGetInt64(out var l) ? (object)l : e.GetDouble(),
+        // A "-0" keeps its sign (Go float64) and an integer above 2^63 stays exact, as a Go uint64 does.
+        JsonValueKind.Number => e.TryGetInt64(out var l) ? (l == 0 && e.GetRawText()[0] == '-' ? -0.0 : (object)l)
+            : e.TryGetUInt64(out var u) ? (object)u : e.GetDouble(),
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         _ => null,
@@ -400,6 +402,7 @@ internal static class CredentialHelper
 
             default:
                 // Non-JSON CLR values (List<string>, string[], JToken, DateTime, ...) canonicalize as their JSON.
+                if (value is JToken checkedToken) SdJsonLd.RequireJsonStrings(checkedToken, nameof(value));
                 var element = value is JToken token
                     ? JsonSerializer.Deserialize<JsonElement>(token.ToString(Newtonsoft.Json.Formatting.None), GoShape.Deep)
                     : JsonSerializer.SerializeToElement(value, GoShape.Deep);

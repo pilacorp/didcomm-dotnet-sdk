@@ -1,18 +1,14 @@
 using System.Buffers.Binary;
-using System.IO.Compression;
 using U = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util;
 
 namespace Pila.CredentialSdk.DidComm.Credential.Common.Compression;
 
 /// <summary>
-/// GZIP plus base64, Go credential/common/util/compress.go. Compressed bytes differ between libraries; only the
-/// decompressed bytes must match.
+/// GZIP plus base64, Go credential/common/util/compress.go: compress/gzip at the default level, bytes as Go writes
+/// them (<see cref="GoFlate"/>), and a reader that accepts and refuses what Go's does.
 /// </summary>
 public static class Gzip
 {
-    // GZipStream writes nothing at all for empty input, which no gzip reader accepts; this is Go's empty member.
-    private static readonly byte[] EmptyMember = Convert.FromHexString("1f8b08000000000000ff010000ffff0000000000000000");
-
     private static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(n =>
     {
         var c = (uint)n;
@@ -20,48 +16,87 @@ public static class Gzip
         return c;
     }).ToArray();
 
+    /// <summary>gzip.NewWriter(w): no name, time or comment, OS 255, default level.</summary>
     public static byte[] Compress(byte[] data)
     {
-        if (data.Length == 0) return (byte[])EmptyMember.Clone();
-        using var output = new MemoryStream();
-        using (var gz = new GZipStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
-        {
-            gz.Write(data, 0, data.Length);
-        }
-        return output.ToArray();
+        var deflated = GoFlate.Deflate(data, -1);
+        var result = new byte[10 + deflated.Length + 8];
+        result[0] = 0x1f;
+        result[1] = 0x8b;
+        result[2] = 8;
+        result[9] = 0xff;
+        deflated.CopyTo(result, 10);
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(10 + deflated.Length), Crc32(0, data));
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(14 + deflated.Length), (uint)data.Length);
+        return result;
     }
 
-    /// <summary>Inflates, refusing empty, truncated or non-gzip input and output past <paramref name="maxBytes"/>.</summary>
+    /// <summary>
+    /// Inflates every member in turn and nothing else, as Go's gzip.Reader and io.ReadAll: empty input, a truncated
+    /// member, a bad header, CRC-32 or length, and any bytes after the last member that are not a whole member, are
+    /// refused (<see cref="InvalidDataException"/>), as is output past <paramref name="maxBytes"/>.
+    /// </summary>
     public static byte[] Decompress(byte[] data, int maxBytes = int.MaxValue)
     {
         using var output = new MemoryStream();
-        using (var gz = new GZipStream(new MemoryStream(data), CompressionMode.Decompress))
+        var pos = 0;
+        for (var first = true; ; first = false)
         {
-            var buffer = new byte[8192];
-            int read;
-            while ((read = gz.Read(buffer, 0, buffer.Length)) > 0)
+            if (pos == data.Length)
             {
-                if (output.Length + read > maxBytes)
-                {
-                    throw new InvalidDataException($"gzip data inflates past {maxBytes} bytes");
-                }
-                output.Write(buffer, 0, read);
+                if (first) throw new InvalidDataException("gzip: EOF");
+                return output.ToArray();
             }
+            pos = ReadHeader(data, pos);
+            var memberStart = output.Length;
+            pos = GoFlate.Inflate(data, pos, output, maxBytes);
+            if (data.Length - pos < 8) throw new InvalidDataException("unexpected EOF");
+            var body = output.GetBuffer().AsSpan((int)memberStart, (int)(output.Length - memberStart));
+            if (BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos)) != Crc32(0, body)
+                || BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 4)) != (uint)body.Length)
+            {
+                throw new InvalidDataException("gzip: invalid checksum");
+            }
+            pos += 8;
         }
-        var result = output.ToArray();
+    }
 
-        // GZipStream accepts a stream cut short without a word, so check the final member's CRC-32 and length.
-        if (data.Length < 18 || data[0] != 0x1f || data[1] != 0x8b)
+    // Go readHeader (RFC 1952 §2.3.1): returns the index of the first byte after the header.
+    private static int ReadHeader(byte[] data, int pos)
+    {
+        var start = pos;
+        if (data.Length - pos < 10) throw new InvalidDataException("unexpected EOF");
+        if (data[pos] != 0x1f || data[pos + 1] != 0x8b || data[pos + 2] != 8) throw new InvalidDataException("gzip: invalid header");
+        var flags = data[pos + 3];
+        pos += 10;
+        if ((flags & 0x04) != 0)
         {
-            throw new InvalidDataException("invalid or truncated gzip data");
+            if (data.Length - pos < 2) throw new InvalidDataException("unexpected EOF");
+            var extra = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos));
+            if (data.Length - pos - 2 < extra) throw new InvalidDataException("unexpected EOF");
+            pos += 2 + extra;
         }
-        var length = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(data.Length - 4));
-        if (length > result.Length
-            || Crc32(result.AsSpan(result.Length - (int)length)) != BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(data.Length - 8)))
+        foreach (var flag in new byte[] { 0x08, 0x10 })
         {
-            throw new InvalidDataException("invalid or truncated gzip data");
+            if ((flags & flag) == 0) continue;
+            // A NUL-terminated string of at most 511 bytes.
+            var end = pos;
+            while (true)
+            {
+                if (end - pos >= 512) throw new InvalidDataException("gzip: invalid header");
+                if (end >= data.Length) throw new InvalidDataException("unexpected EOF");
+                if (data[end++] == 0) break;
+            }
+            pos = end;
         }
-        return result;
+        if ((flags & 0x02) != 0)
+        {
+            if (data.Length - pos < 2) throw new InvalidDataException("unexpected EOF");
+            if (BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(pos)) != (ushort)Crc32(0, data.AsSpan(start, pos - start)))
+                throw new InvalidDataException("gzip: invalid header");
+            pos += 2;
+        }
+        return pos;
     }
 
     public static string CompressToBase64(byte[] data) => Convert.ToBase64String(Compress(data));
@@ -79,9 +114,27 @@ public static class Gzip
     public static byte[] DecompressFromBase64Url(string data, int maxBytes = int.MaxValue) =>
         Decompress(U.RawUrlDecode(data), maxBytes);
 
-    private static uint Crc32(ReadOnlySpan<byte> data)
+    /// <summary>zlib.NewWriterLevel(w, BestCompression) as one Write: header 78 da, deflate, big-endian Adler-32.</summary>
+    internal static byte[] ZlibBestCompression(byte[] data)
     {
-        var crc = uint.MaxValue;
+        var deflated = GoFlate.Deflate(data, 9);
+        var result = new byte[2 + deflated.Length + 4];
+        result[0] = 0x78;
+        result[1] = 0xda;
+        deflated.CopyTo(result, 2);
+        uint a = 1, b = 0;
+        foreach (var x in data)
+        {
+            a = (a + x) % 65521;
+            b = (b + a) % 65521;
+        }
+        BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(2 + deflated.Length), b << 16 | a);
+        return result;
+    }
+
+    private static uint Crc32(uint crc, ReadOnlySpan<byte> data)
+    {
+        crc = ~crc;
         foreach (var b in data) crc = CrcTable[(byte)(crc ^ b)] ^ (crc >> 8);
         return ~crc;
     }

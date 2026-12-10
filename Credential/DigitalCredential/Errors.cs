@@ -29,6 +29,8 @@ public static class DigitalCredentialCode
     public const string TypeMetadataUnavailable = "TYPE_METADATA_UNAVAILABLE";
     public const string TypeMetadataInvalid = "TYPE_METADATA_INVALID";
     public const string TypeMetadataViolated = "TYPE_METADATA_VIOLATED";
+    /// <summary>The <see cref="VerifyOptions.IatCheck"/> function failed with an error that is not a rejection, so iat is unchecked.</summary>
+    public const string IatCheckFailed = "IAT_CHECK_FAILED";
     public const string Revoked = "REVOKED";
     public const string Suspended = "SUSPENDED";
     public const string StatusNotAccepted = "STATUS_NOT_ACCEPTED";

@@ -18,7 +18,8 @@ public static class Hex
     public static byte[] Decode(string hex)
     {
         var s = hex.StartsWith("0x", StringComparison.Ordinal) ? hex[2..] : hex;
-        if (s.Length % 2 == 1) throw new FormatException($"odd length hex string: {hex}");
+        // Go: "encoding/hex: odd length hex string", never the value: callers pass private keys.
+        if (s.Length % 2 == 1) throw new FormatException("odd length hex string");
         return Convert.FromHexString(s);
     }
 

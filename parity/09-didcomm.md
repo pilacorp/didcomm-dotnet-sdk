@@ -11,7 +11,7 @@ DM-005 | ✅ same | DidCommTests.UnusualPrivateKeys, ZeroScalar (all-zero secret
 DM-006 | ✅ same | DidCommTests.EnvelopeMatchesGoBytes
 DM-007 | ✅ same | DidCommTests.EnvelopeMatchesGoBytes; DecryptorTests.AnySplitOfCiphertextAndTag
 DM-008 | ✅ same | DidCommTests.EnvelopeMatchesGoBytes
-DM-009 | ✅ same | DidCommTests.DecryptsGoMessages + Go decrypted 20 .NET messages (non-UTF-8 plaintext from Go would be replaced by U+FFFD)
+DM-009 | ✅ same | DidCommTests.DecryptsGoMessages + Go decrypted 20 .NET messages; DecryptJwe reads the plaintext as UTF-8 (a non-UTF-8 byte becomes U+FFFD), Decryptor.DecryptJweBytes returns the bytes exactly as Go's string does (DecryptorTests.DecryptJweBytes_ReturnsGoPlaintextExactly_AndTheStringApiReplacesBadBytes)
 DM-010 | ✅ same | DidCommTests.NotAJweIsRefused. A repeated member whose last value is null keeps the earlier one, as Go (GoRepeatedMembersTests)
 DM-011 | ✅ same | DidCommTests.BadKeysAndIvAreErrors, DecryptorTests.TamperedTagIsRefused
 DM-012 | ✅ same | DidCommTests.ProtectedHeaderIsNotRead

@@ -69,7 +69,7 @@ public sealed record SvgProperties
 
 public sealed record ClaimMetadata
 {
-    /// <summary>Object keys (string), array indexes (int) and null for every element.</summary>
+    /// <summary>Object keys (string), array indexes (int, or long past int.MaxValue) and null for every element.</summary>
     public IReadOnlyList<object?> Path { get; init; } = [];
     public IReadOnlyList<ClaimDisplay>? Display { get; init; }
     public bool Mandatory { get; init; }
@@ -399,8 +399,8 @@ internal sealed class ReadDocument
         var path = raw.Select(el => el switch
         {
             null or string => el,
-            // An index past int is past every array, as any int past Go's slices is.
-            JsonNumber n when JsonInt.TryNonNegative(n.Value, out var index, out _) => (int)Math.Min(index, int.MaxValue),
+            // Go's int is 64 bits: two indexes past int.MaxValue stay two paths. A long only where an int does not hold it.
+            JsonNumber n when JsonInt.TryNonNegative(n.Value, out var index, out _) => index <= int.MaxValue ? (object)(int)index : index,
             _ => throw BadClaims(at + ".path holds an element that is not a string, null or a non-negative integer"),
         }).ToList();
 

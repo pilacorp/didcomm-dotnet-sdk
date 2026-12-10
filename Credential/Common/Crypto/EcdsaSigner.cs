@@ -20,7 +20,7 @@ public static class EcdsaSigner
         try
         {
             // Remove 0x prefix if present
-            var privKeyHex = hexPrivateKey.StartsWith("0x") ? hexPrivateKey.Substring(2) : hexPrivateKey;
+            var privKeyHex = hexPrivateKey.StartsWith("0x", StringComparison.Ordinal) ? hexPrivateKey.Substring(2) : hexPrivateKey;
             var privKeyBytes = Convert.FromHexString(privKeyHex);
             // Go takes a 32-byte scalar only (go-ethereum ToECDSA); a shorter one is a mistyped key, not a small one.
             if (privKeyBytes.Length != 32)

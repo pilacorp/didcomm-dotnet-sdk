@@ -197,7 +197,7 @@ internal sealed partial class JsonLdContext
             if (map.TryGetValue("@language", out var language))
             {
                 result._language = IsNull(language) ? null
-                    : language.Type == JTokenType.String ? ((string)language!).ToLowerInvariant()
+                    : language.Type == JTokenType.String ? GoCase.Lower((string)language!)
                     : throw Error("invalid default language");
             }
 
@@ -412,7 +412,7 @@ internal sealed partial class JsonLdContext
         if (map.TryGetValue("@language", out var language) && !map.ContainsKey("@type"))
         {
             definition.Language = IsNull(language) ? null
-                : language.Type == JTokenType.String ? ((string)language!).ToLowerInvariant()
+                : language.Type == JTokenType.String ? GoCase.Lower((string)language!)
                 : throw Error("invalid language mapping", "@language must be a string or null");
             definition.HasLanguage = true;
         }
@@ -429,7 +429,7 @@ internal sealed partial class JsonLdContext
         if (map.TryGetValue("@direction", out var direction))
         {
             definition.Direction = IsNull(direction) ? null
-                : direction.Type == JTokenType.String ? ((string)direction!).ToLowerInvariant()
+                : direction.Type == JTokenType.String ? GoCase.Lower((string)direction!)
                 : throw Error("invalid base direction");
             definition.HasDirection = true;
         }
