@@ -10,7 +10,8 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.Schema;
 /// written out as an equivalent .NET pattern that runs with RegexOptions.NonBacktracking, so matching stays linear
 /// as in Go. Matching is by code point, as in Go: .NET reads UTF-16, so the subject is first rewritten with every
 /// character beyond U+FFFF replaced by one placeholder char (U+D800 + n) naming which stretch of the plane it falls
-/// in, the stretches being cut at every boundary the pattern's classes have. Known limit: .NET refuses to build a
+/// in, the stretches being cut at every boundary the pattern's classes have (for a pattern with \b or \B, every character
+/// from U+0080 on is replaced that way, so that the engine's own \b sees ASCII word characters only, as in Go). Known limit: .NET refuses to build a
 /// pattern it estimates above its automaton size limit, raised here to about Go's.
 /// </summary>
 internal static partial class Re2
@@ -32,50 +33,32 @@ internal static partial class Re2
     {
         private readonly Regex _regex;
         private readonly int[] _cuts;
-        private readonly Lazy<Regex>? _exact; // \b and \B as Go has them (ASCII word characters), for a non-ASCII subject
 
-        internal Compiled(Regex regex, int[] cuts, Lazy<Regex>? exact)
+        internal Compiled(Regex regex, int[] cuts)
         {
-            (_regex, _cuts, _exact) = (regex, cuts, exact);
+            (_regex, _cuts) = (regex, cuts);
         }
 
-        public bool IsMatch(string input)
-        {
-            var subject = Subject(input, _cuts);
-            if (_exact != null && subject.Any(c => c >= 0x80 && !char.IsSurrogate(c)))
-            {
-                // .NET's \b means Unicode word characters; the backtracking engine is the only one with lookarounds.
-                try
-                {
-                    return _exact.Value.IsMatch(subject);
-                }
-                catch (RegexMatchTimeoutException)
-                {
-                    throw new InvalidOperationException("regexp match timed out");
-                }
-            }
-            return _regex.IsMatch(subject);
-        }
+        public bool IsMatch(string input) => _regex.IsMatch(Subject(input, _cuts));
     }
 
     /// <summary>Go regexp.Compile. Throws <see cref="ArgumentException"/> for what Go refuses.</summary>
     public static Compiled Compile(string pattern)
     {
         var (root, usesBoundary) = Parse(pattern);
-        var cuts = new SortedSet<int> { 0x10000, 0x110000 };
+        // .NET's \b means Unicode word characters, Go's ASCII ones. So for a pattern with \b or \B every character from
+        // U+0080 on is a placeholder too (U+D800 + n, up to U+F8FF: none is a word character), and the engine's own \b
+        // then sees the ASCII word characters only.
+        var cuts = new SortedSet<int> { usesBoundary ? 0x80 : 0x10000, 0x110000 };
         Collect(root, cuts);
-        if (cuts.Count - 1 > 0x800)
+        if (cuts.Count - 1 > (usesBoundary ? 0x2100 : 0x800))
         {
             throw Bad("expression too large", pattern);
         }
         var cutArray = cuts.ToArray();
         try
         {
-            var regex = new Regex(EmitAll(root, cutArray, exact: false), RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
-            var exact = usesBoundary
-                ? new Lazy<Regex>(() => new Regex(EmitAll(root, cutArray, exact: true), RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2)))
-                : null;
-            return new Compiled(regex, cutArray, exact);
+            return new Compiled(new Regex(EmitAll(root, cutArray), RegexOptions.CultureInvariant | RegexOptions.NonBacktracking), cutArray);
         }
         catch (NotSupportedException e)
         {
@@ -86,28 +69,15 @@ internal static partial class Re2
     /// <summary>The subject as the compiled pattern sees it (see the type comment).</summary>
     private static string Subject(string s, int[] cuts)
     {
-        StringBuilder? sb = null;
-        for (var i = 0; i < s.Length; i++)
+        var sb = new StringBuilder(s.Length);
+        foreach (var rune in Runes(s)) // a lone surrogate is U+FFFD, as Go reads a bad byte
         {
-            var c = s[i];
-            if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
-            {
-                sb ??= new StringBuilder(s[..i]);
-                sb.Append((char)(0xD800 + Stretch(cuts, char.ConvertToUtf32(c, s[i + 1]))));
-                i++;
-            }
-            else if (char.IsSurrogate(c))
-            {
-                sb ??= new StringBuilder(s[..i]);
-                sb.Append('\uFFFD'); // Go reads a bad byte as U+FFFD
-            }
-            else
-            {
-                sb?.Append(c);
-            }
+            sb.Append(rune < cuts[0] ? (char)rune : Placeholder(cuts, rune));
         }
-        return sb?.ToString() ?? s;
+        return sb.ToString();
     }
+
+    private static char Placeholder(int[] cuts, int rune) => (char)(0xD800 + Stretch(cuts, rune));
 
     private static int Stretch(int[] cuts, int rune)
     {
@@ -898,61 +868,34 @@ internal static partial class Re2
         return CategoryAliases.TryGetValue(name, out var actual) ? (Categories.Value[actual], 1) : null;
     }
 
+    // Go's unicode.Categories (Unicode 15.0.0, see CategoryData): the two-letter ones as embedded, the one-letter ones and LC joined from them.
     private static readonly Lazy<Dictionary<string, (int, int)[]>> Categories = new(() =>
     {
-        var two = new Dictionary<UnicodeCategory, string>
-        {
-            [UnicodeCategory.UppercaseLetter] = "Lu", [UnicodeCategory.LowercaseLetter] = "Ll", [UnicodeCategory.TitlecaseLetter] = "Lt",
-            [UnicodeCategory.ModifierLetter] = "Lm", [UnicodeCategory.OtherLetter] = "Lo", [UnicodeCategory.NonSpacingMark] = "Mn",
-            [UnicodeCategory.SpacingCombiningMark] = "Mc", [UnicodeCategory.EnclosingMark] = "Me",
-            [UnicodeCategory.DecimalDigitNumber] = "Nd", [UnicodeCategory.LetterNumber] = "Nl", [UnicodeCategory.OtherNumber] = "No",
-            [UnicodeCategory.ConnectorPunctuation] = "Pc", [UnicodeCategory.DashPunctuation] = "Pd",
-            [UnicodeCategory.OpenPunctuation] = "Ps", [UnicodeCategory.ClosePunctuation] = "Pe",
-            [UnicodeCategory.InitialQuotePunctuation] = "Pi", [UnicodeCategory.FinalQuotePunctuation] = "Pf",
-            [UnicodeCategory.OtherPunctuation] = "Po", [UnicodeCategory.MathSymbol] = "Sm", [UnicodeCategory.CurrencySymbol] = "Sc",
-            [UnicodeCategory.ModifierSymbol] = "Sk", [UnicodeCategory.OtherSymbol] = "So", [UnicodeCategory.SpaceSeparator] = "Zs",
-            [UnicodeCategory.LineSeparator] = "Zl", [UnicodeCategory.ParagraphSeparator] = "Zp", [UnicodeCategory.Control] = "Cc",
-            [UnicodeCategory.Format] = "Cf", [UnicodeCategory.Surrogate] = "Cs", [UnicodeCategory.PrivateUse] = "Co",
-            [UnicodeCategory.OtherNotAssigned] = "Cn",
-        };
         var lists = new Dictionary<string, List<(int Lo, int Hi)>>();
-        void Put(string key, int r)
+        foreach (var entry in CategoryData.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (!lists.TryGetValue(key, out var list))
-            {
-                lists[key] = list = [];
-            }
-            if (list.Count > 0 && list[^1].Hi == r - 1)
-            {
-                list[^1] = (list[^1].Lo, r);
-            }
-            else
-            {
-                list.Add((r, r));
-            }
+            var parts = entry.Split('=');
+            lists[parts[0]] = parts[1].Split(',').Select(Range).ToList();
         }
-        for (var r = 0; r <= MaxRune; r++)
+        foreach (var group in lists.Keys.GroupBy(name => name[..1]).ToList())
         {
-            var code = two[CharUnicodeInfo.GetUnicodeCategory(r)];
-            Put(code, r);
-            Put(code[..1], r);
-            if (code is "Lu" or "Ll" or "Lt")
-            {
-                Put("LC", r);
-            }
+            lists[group.Key] = Clean(group.SelectMany(name => lists[name]));
         }
+        lists["LC"] = Clean(lists["Lu"].Concat(lists["Ll"]).Concat(lists["Lt"]));
         return lists.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray());
     });
+
+    private static (int Lo, int Hi) Range(string range)
+    {
+        var ends = range.Split('-');
+        var lo = int.Parse(ends[0], NumberStyles.HexNumber);
+        return (lo, ends.Length == 1 ? lo : int.Parse(ends[1], NumberStyles.HexNumber));
+    }
 
     private static readonly Lazy<Dictionary<string, (int, int)[]>> Scripts = new(() =>
         ScriptData.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(entry => entry.Split('=')).ToDictionary(
             parts => parts[0],
-            parts => parts[1].Split(',').Select(range =>
-            {
-                var ends = range.Split('-');
-                var lo = int.Parse(ends[0], NumberStyles.HexNumber);
-                return (lo, ends.Length == 1 ? lo : int.Parse(ends[1], NumberStyles.HexNumber));
-            }).ToArray()));
+            parts => parts[1].Split(',').Select(Range).ToArray()));
 
     // Sorted, merged ranges.
     private static List<(int Lo, int Hi)> Clean(IEnumerable<(int Lo, int Hi)> ranges)
@@ -994,49 +937,12 @@ internal static partial class Re2
 
     // ---------------------------------------------------------------------------------------- case folding
 
-    // Go's simple case folding: the runes that fold to one another (k, K and the Kelvin sign; s, S and the long s).
+    // Go's simple case folding (unicode.SimpleFold, Unicode 15.0.0, see FoldData): the runes that fold to one another
+    // (k, K and the Kelvin sign; s, S and the long s).
     private static readonly Lazy<(Dictionary<int, int[]> OrbitOf, List<int[]> Orbits)> Folding = new(() =>
     {
-        var byKey = new Dictionary<int, List<int>>();
-        for (var r = 0; r <= MaxRune; r++)
-        {
-            if (r is >= 0xD800 and <= 0xDFFF)
-            {
-                continue;
-            }
-            var rune = new Rune(r);
-            var upper = Rune.ToUpperInvariant(rune);
-            var lower = Rune.ToLowerInvariant(rune);
-            if (upper.Value == r && lower.Value == r)
-            {
-                continue;
-            }
-            var key = Rune.ToLowerInvariant(upper).Value;
-            if (!byKey.TryGetValue(key, out var list))
-            {
-                byKey[key] = list = [];
-            }
-            list.Add(r);
-        }
-        var orbits = new List<int[]>();
-        var of = new Dictionary<int, int[]>();
-        foreach (var (key, members) in byKey)
-        {
-            if (!members.Contains(key))
-            {
-                members.Add(key);
-            }
-            var orbit = members.Distinct().ToArray();
-            if (orbit.Length > 1)
-            {
-                orbits.Add(orbit);
-                foreach (var r in orbit)
-                {
-                    of[r] = orbit;
-                }
-            }
-        }
-        return (of, orbits);
+        var orbits = FoldData.Split(';').Select(o => o.Split(',').Select(r => int.Parse(r, NumberStyles.HexNumber)).ToArray()).ToList();
+        return (orbits.SelectMany(o => o.Select(r => (r, o))).ToDictionary(x => x.r, x => x.o), orbits);
     });
 
     // The ranges plus every rune that folds to one of their runes.
@@ -1082,14 +988,14 @@ internal static partial class Re2
 
     private const string Nothing = @"[^\u0000-\uFFFF]";
 
-    // Every boundary of a class range beyond U+FFFF, so that a stretch between two cuts is all in or all out.
+    // Every boundary of a class range from the lowest cut on, so that a stretch between two cuts is all in or all out.
     private static void Collect(Node node, SortedSet<int> cuts)
     {
         void Cut(int lo, int hi)
         {
-            if (hi >= 0x10000)
+            if (hi >= cuts.Min)
             {
-                cuts.Add(Math.Max(lo, 0x10000));
+                cuts.Add(Math.Max(lo, cuts.Min));
                 cuts.Add(hi + 1);
             }
         }
@@ -1126,19 +1032,14 @@ internal static partial class Re2
         }
     }
 
-    private static string EmitAll(Node root, int[] cuts, bool exact)
+    private static string EmitAll(Node root, int[] cuts)
     {
         var sb = new StringBuilder();
-        Emit(root, sb, cuts, exact);
+        Emit(root, sb, cuts);
         return sb.ToString();
     }
 
-    // \b and \B with ASCII word characters, as Go has them: needs lookarounds, so only the backtracking engine.
-    private const string W = @"[0-9A-Za-z_]";
-    private const string WordBoundary = "(?:(?<=" + W + ")(?!" + W + ")|(?<!" + W + ")(?=" + W + "))";
-    private const string NotWordBoundary = "(?:(?<=" + W + ")(?=" + W + ")|(?<!" + W + ")(?!" + W + "))";
-
-    private static void Emit(Node node, StringBuilder sb, int[] cuts, bool exact)
+    private static void Emit(Node node, StringBuilder sb, int[] cuts)
     {
         switch (node)
         {
@@ -1159,16 +1060,16 @@ internal static partial class Re2
                 sb.Append(raw.Text);
                 break;
             case Boundary boundary:
-                sb.Append(exact ? (boundary.Negated ? NotWordBoundary : WordBoundary) : (boundary.Negated ? @"\B" : @"\b"));
+                sb.Append(boundary.Negated ? @"\B" : @"\b");
                 break;
             case Group group:
                 sb.Append("(?:");
-                Emit(group.Sub, sb, cuts, exact);
+                Emit(group.Sub, sb, cuts);
                 sb.Append(')');
                 break;
             case Repeat rep:
                 sb.Append("(?:");
-                Emit(rep.Sub, sb, cuts, exact);
+                Emit(rep.Sub, sb, cuts);
                 sb.Append(')');
                 sb.Append(rep is { Counted: false, Min: 0, Max: -1 } ? "*"
                     : rep is { Counted: false, Min: 1, Max: -1 } ? "+"
@@ -1185,7 +1086,7 @@ internal static partial class Re2
                     {
                         sb.Append('|');
                     }
-                    Emit(seq.Items[i], sb, cuts, exact);
+                    Emit(seq.Items[i], sb, cuts);
                 }
                 sb.Append(')');
                 break;
@@ -1207,17 +1108,18 @@ internal static partial class Re2
         }
         foreach (var (lo, hi) in ranges)
         {
-            if (lo <= 0xD7FF)
+            var top = Math.Min(hi, cuts[0] - 1);
+            if (lo <= Math.Min(top, 0xD7FF))
             {
-                Add(lo, Math.Min(hi, 0xD7FF));
+                Add(lo, Math.Min(top, 0xD7FF));
             }
-            if (hi >= 0xE000 && lo <= 0xFFFF)
+            if (top >= 0xE000 && lo <= top)
             {
-                Add(Math.Max(lo, 0xE000), Math.Min(hi, 0xFFFF));
+                Add(Math.Max(lo, 0xE000), top);
             }
-            if (hi >= 0x10000)
+            if (hi >= cuts[0])
             {
-                Add(0xD800 + Stretch(cuts, Math.Max(lo, 0x10000)), 0xD800 + Stretch(cuts, hi));
+                Add(Placeholder(cuts, Math.Max(lo, cuts[0])), Placeholder(cuts, hi));
             }
         }
         return body.Length == 0 ? Nothing : $"[{body}]";

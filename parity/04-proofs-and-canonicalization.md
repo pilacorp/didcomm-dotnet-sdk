@@ -308,7 +308,13 @@ dotNetRDF is gone and credentials/v2 is Go's file again. What still differs, all
 - credentialSchema: formats follow gojsonschema; email is a subset of net/mail (no comments), a number beyond
   decimal range is refused (JsonSchema.Net reads numbers into System.Decimal). Go's regexps (RE2) are run here
   (Schema/Re2.cs, not .NET regex): a pattern is evaluated against the instance's strings and handed to the
-  library as an alternation of the matches. Gaps: \b and \B on a subject with non-ASCII text use a backtracking
-  engine with a 2 s limit; a pattern whose automaton .NET estimates above Go's own size limit is refused;
+  library as an alternation of the matches. \b and \B are ASCII-only as in Go and stay linear: for a pattern that has
+  them every character from U+0080 on is replaced by a placeholder before matching (see the Re2 type comment), so
+  NonBacktracking's own \b sees ASCII word characters only. Gaps: a pattern whose automaton .NET estimates above Go's
+  own size limit is refused (for a \b pattern also one with more than 8448 stretches between class boundaries);
   NonBacktracking's size threshold is raised for the process (AppContext REGEX_NONBACKTRACKING_MAX_AUTOMATA_SIZE)
-  unless the host set it; unicode.Version 15 tables (scripts embedded, categories from .NET).
+  unless the host set it. Unicode tables are Go's 15.0.0 on every runtime: categories, scripts and case folding are
+  all embedded (Re2Unicode.cs, Re2Scripts.cs), none from the runtime, so code points added in Unicode 15.1 and 16 are
+  unassigned (\p{Cn}) as in Go (Re2UnicodeBoundaryTests). Duplicate `enum` entries are found as gojsonschema does
+  (marshalWithoutNumber: numbers as float64, so 1 and 1.0 are one entry and 0 and -0 are not; object keys sorted) and
+  the schema is refused, as is a number beyond float64.

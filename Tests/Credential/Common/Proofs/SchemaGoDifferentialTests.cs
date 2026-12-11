@@ -43,7 +43,7 @@ public class SchemaGoDifferentialTests
     }
 
     // The rows of the review, one each, with what Go main printed: a schema for the credentialSubject member "v".
-    private static string Verdict(string schemaForV, string valueJson, string? dollarSchema = null)
+    internal static string Verdict(string schemaForV, string valueJson, string? dollarSchema = null)
     {
         var root = new JsonObject
         {

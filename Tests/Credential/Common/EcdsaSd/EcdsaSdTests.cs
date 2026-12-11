@@ -262,6 +262,21 @@ public class EcdsaSdTests
             ErrorOf(() => Sd.DeriveProof(Cred(), basePv, new[] { "/missing" })) ?? "", StringComparison.Ordinal);
     }
 
+    // Go's base proof keeps `make([][]byte, n)`: with every statement mandatory the signature list is `[]` (0x80), not
+    // null. Its derived proof's nil slice is null (0xf6). Both readers accept either.
+    [Fact]
+    public void BaseProofWithEveryStatementMandatory_WritesAnEmptyArrayForSignatures()
+    {
+        var proofConfig = ProofConfig(Expected(), Cred()["@context"]);
+        var pv = Sd.CreateBaseProof(Cred(), proofConfig, new[] { "" }, IssuerPrivHex());
+        var cbor = Pila.CredentialSdk.DidComm.Credential.Common.Util.Util.Base64UrlDecode(pv[1..])[3..];
+        var reader = new System.Formats.Cbor.CborReader(cbor, System.Formats.Cbor.CborConformanceMode.Lax);
+        Assert.Equal(5, reader.ReadStartArray());
+        for (var i = 0; i < 3; i++) reader.ReadByteString();
+        Assert.Equal(System.Formats.Cbor.CborReaderState.StartArray, reader.PeekState());
+        Assert.Equal(0, reader.ReadStartArray());
+    }
+
     // Stored mandatory pointers are read as they were issued, so older base proofs still verify and derive.
     [Fact]
     public void BaseProofsWithUncheckedMandatoryPointers_StillVerifyAndDerive()

@@ -758,7 +758,7 @@ public static class EcdsaSd
         w.WriteByteString(baseSig);
         w.WriteByteString(publicKey);
         w.WriteByteString(hmacKey);
-        WriteSignatures(w, signatures);
+        WriteSignatures(w, signatures, emptyAsNull: false);
         w.WriteStartArray(mandatoryPointers.Length);
         foreach (var p in mandatoryPointers)
         {
@@ -770,9 +770,10 @@ public static class EcdsaSd
     }
 
     // Go's signature list is nil when there is none, which it encodes as null, not as an empty array.
-    private static void WriteSignatures(CborWriter w, List<byte[]> signatures)
+    // Go's base proof keeps `make([][]byte, n)`, so an empty list is `[]` (0x80); the derived proof's nil slice is `null`.
+    private static void WriteSignatures(CborWriter w, List<byte[]> signatures, bool emptyAsNull)
     {
-        if (signatures.Count == 0)
+        if (signatures.Count == 0 && emptyAsNull)
         {
             w.WriteNull();
             return;
@@ -841,7 +842,7 @@ public static class EcdsaSd
         w.WriteStartArray(5);
         w.WriteByteString(baseSig);
         w.WriteByteString(publicKey);
-        WriteSignatures(w, signatures);
+        WriteSignatures(w, signatures, emptyAsNull: true);
         w.WriteStartMap(compressed.Count);
         foreach (var kv in compressed)
         {

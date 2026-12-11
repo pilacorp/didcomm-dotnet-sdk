@@ -98,7 +98,8 @@ public static class CredentialSchemaValidator
         }
         // FormatException and ArithmeticException: a number beyond decimal, which the library reads numbers into.
         catch (Exception e) when (e is JsonException or UriFormatException or JsonSchemaException or ArgumentException
-                                      or FormatException or ArithmeticException or Newtonsoft.Json.JsonException)
+                                      or FormatException or ArithmeticException or Newtonsoft.Json.JsonException
+                                      or RegexMatchTimeoutException)
         {
             throw new InvalidOperationException($"failed to validate schema: {e.Message}", e);
         }
@@ -322,7 +323,7 @@ public static class CredentialSchemaValidator
         }
         foreach (var name in new[] { "type", "enum", "required" })
         {
-            if (o[name] is JsonArray items && items.Select(t => t?.ToJsonString()).Distinct().Count() != items.Count)
+            if (o[name] is JsonArray items && items.Select(Canonical).Distinct().Count() != items.Count)
             {
                 throw new InvalidOperationException($"failed to validate schema: {name} is duplicated");
             }
@@ -347,6 +348,28 @@ public static class CredentialSchemaValidator
             foreach (var (_, child) in map.ToList()) Child(child, draft, run, boolAllowed: false); // dependencies: names are skipped
         }
         Rewrite(o, run);
+    }
+
+    // gojsonschema's marshalWithoutNumber: an entry as Go prints it after decoding into float64 and maps, so 1 and 1.0
+    // are one entry (0 and -0 are not) and so are objects whose members differ in order only.
+    private static string Canonical(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                return "{" + string.Join(",", o.OrderBy(m => m.Key, StringComparer.Ordinal)
+                    .Select(m => JsonValue.Create(m.Key)!.ToJsonString() + ":" + Canonical(m.Value))) + "}";
+            case JsonArray a:
+                return "[" + string.Join(",", a.Select(Canonical)) + "]";
+            case JsonValue v when v.GetValueKind() == JsonValueKind.Number:
+                var text = v.ToJsonString();
+                var number = double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
+                return double.IsInfinity(number)
+                    ? throw new InvalidOperationException($"failed to validate schema: json: cannot unmarshal number {text} into Go value of type float64")
+                    : BitConverter.DoubleToInt64Bits(number).ToString(CultureInfo.InvariantCulture);
+            default:
+                return node?.ToJsonString() ?? "null";
+        }
     }
 
     private static void Children(JsonNode? list, Draft draft, Run run)
