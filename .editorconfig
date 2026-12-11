@@ -1,0 +1,15 @@
+root = true
+
+[*.cs]
+# Go compares strings byte for byte and changes case without a locale: no comparison or case change may depend on the
+# current culture (soft hyphens and NUL are ignored by ICU culture comparison, "I".ToLower() is "ı" in tr-TR).
+dotnet_diagnostic.CA1304.severity = error
+dotnet_diagnostic.CA1309.severity = error
+dotnet_diagnostic.CA1310.severity = error
+dotnet_diagnostic.CA1311.severity = error
+
+[Tests/**.cs]
+dotnet_diagnostic.CA1304.severity = none
+dotnet_diagnostic.CA1309.severity = none
+dotnet_diagnostic.CA1310.severity = none
+dotnet_diagnostic.CA1311.severity = none

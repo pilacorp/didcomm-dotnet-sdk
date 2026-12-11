@@ -1,0 +1,91 @@
+using System.Globalization;
+using System.Numerics;
+using System.Text.Json;
+
+namespace Pila.CredentialSdk.DidComm.Credential.DidV2.DidContract;
+
+/// <summary>The chain reads a verifier needs (Go's <c>ChainClient</c>); implement it to plug in another client.</summary>
+public interface IChainClient
+{
+    BigInteger ChainId();
+    /// <summary>Throws when the node has no receipt for the hash.</summary>
+    TransactionReceiptLike TransactionReceipt(string txHash);
+    /// <summary>eth_call at the latest block.</summary>
+    byte[] CallContract(string to, byte[] data);
+}
+
+/// <summary>
+/// The few JSON-RPC calls this SDK makes, as go-ethereum's ethclient sends them, over http(s), ws(s) or IPC. Every
+/// failure (transport, RPC error, malformed result) throws.
+/// </summary>
+public sealed class EthRpcClient(string url) : IChainClient
+{
+    private const string ZeroAddress = "0x0000000000000000000000000000000000000000";
+
+    public BigInteger ChainId() => Quantity(Call("eth_chainId"));
+
+    public ulong PendingNonceAt(string address) => (ulong)Quantity(Call("eth_getTransactionCount", address, "pending"));
+
+    public BigInteger SuggestGasPrice() => Quantity(Call("eth_gasPrice"));
+
+    public ulong EstimateGas(string from, string to, BigInteger gasPrice, byte[] data) =>
+        (ulong)Quantity(Call("eth_estimateGas",
+            new { from, to, gasPrice = ToQuantity(gasPrice), value = "0x0", input = Hex.ToHex(data) }));
+
+    public byte[] CallContract(string to, byte[] data) =>
+        Data(Call("eth_call", new { from = ZeroAddress, input = Hex.ToHex(data), to }, "latest"));
+
+    public TransactionReceiptLike TransactionReceipt(string txHash)
+    {
+        var r = Call("eth_getTransactionReceipt", txHash);
+        if (r.ValueKind == JsonValueKind.Null) throw new InvalidOperationException("not found");
+        var (success, logs) = ReceiptJson.Parse(r);
+        return new TransactionReceiptLike
+        {
+            Status = success ? 1 : 0,
+            Logs = logs.OfType<ReceiptJson.Log>()
+                .Select(l => new ReceiptLog
+                {
+                    Address = l.Address,
+                    Topics = l.Topics.Select(t => Hex.ToHex(t)).ToList(),
+                    Data = Hex.ToHex(l.Data),
+                    Index = l.Index
+                })
+                .ToList()
+        };
+    }
+
+    private JsonElement Call(string method, params object[] args)
+    {
+        var body = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method, @params = args });
+        // The public methods are synchronous, as the rest of this SDK's chain API is.
+        using var reply = JsonDocument.Parse(JsonRpcTransport.SendAsync(url, body).GetAwaiter().GetResult());
+        if (reply.RootElement.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
+        {
+            throw new InvalidOperationException($"{method}: {error.GetRawText()}");
+        }
+        return reply.RootElement.GetProperty("result").Clone();
+    }
+
+    private static string ToQuantity(BigInteger v) =>
+        v.IsZero ? "0x0" : "0x" + v.ToString("x", CultureInfo.InvariantCulture).TrimStart('0');
+
+    // go-ethereum's hexutil quantity: "0x", at least one digit, no leading zero.
+    private static BigInteger Quantity(JsonElement e)
+    {
+        var s = e.ValueKind == JsonValueKind.String ? e.GetString()! : "";
+        if (s.Length < 3 || !s.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || (s.Length > 3 && s[2] == '0')
+            || !s.Skip(2).All(Uri.IsHexDigit))
+        {
+            throw new InvalidOperationException($"invalid hex quantity: {e.GetRawText()}");
+        }
+        return BigInteger.Parse("0" + s[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+    }
+
+    private static byte[] Data(JsonElement e)
+    {
+        var s = e.ValueKind == JsonValueKind.String ? e.GetString()! : "";
+        if (!s.StartsWith("0x", StringComparison.Ordinal)) throw new InvalidOperationException($"invalid hex data: {e.GetRawText()}");
+        return Hex.Decode(s);
+    }
+}
