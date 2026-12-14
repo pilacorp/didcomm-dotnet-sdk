@@ -80,6 +80,9 @@ internal readonly struct Rat : IComparable<Rat>
         {
             return true;
         }
+        // nothing a decimal holds is written with 400 characters or an exponent of a thousand (no need to expand it)
+        var exponent = text.IndexOfAny(['e', 'E']);
+        if (text.Length > 400 || (exponent >= 0 && text.AsSpan(exponent + 1).TrimStart("+-").TrimStart('0').Length > 3)) return false;
         if (!TryParse(text, out var value)) return false;
         if (value.IsZero) return !text.StartsWith('-');
         var d = value.Denominator;
