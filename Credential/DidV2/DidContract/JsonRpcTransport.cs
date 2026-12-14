@@ -21,10 +21,18 @@ internal static class JsonRpcTransport
     private static string Scheme(string url) =>
         Regex.Match(url, "^[A-Za-z][A-Za-z0-9+.-]*(?=:)").Value.ToLowerInvariant();
 
-    public static bool Supports(string url) => Scheme(url) is "" or "http" or "https" or "ws" or "wss";
+    // Without a scheme url.Parse also refuses a first path segment with a colon ("127.0.0.1:8545", "[::1]:8545"): it would
+    // read as a scheme, and no IPC path is meant by it.
+    public static bool Supports(string url)
+    {
+        var scheme = Scheme(url);
+        if (scheme != "") return scheme is "http" or "https" or "ws" or "wss";
+        var path = url.Split('#')[0].Split('?')[0];
+        return path.StartsWith('/') || !path.Split('/')[0].Contains(':');
+    }
 
     // ponytail: ws and IPC open one connection per request where Go keeps one; pool them if call volume matters.
-    public static async Task<byte[]> SendAsync(string url, string body, CancellationToken ct = default)
+    public static async Task<byte[]> SendAsync(string url, string body, CancellationToken ct = default, TimeSpan? deadline = null)
     {
         if (!Supports(url)) throw new InvalidOperationException($"no known transport for URL \"{url}\"");
         var scheme = Scheme(url);
@@ -41,10 +49,20 @@ internal static class JsonRpcTransport
             response.EnsureSuccessStatusCode();
             return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         }
+        // The HttpClient above stops at its Timeout; a ws or IPC node that takes the connection and never replies gets the same.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(deadline ?? Http.Timeout);
         var request = Encoding.UTF8.GetBytes(body);
-        return scheme.Length > 0
-            ? await WebSocketAsync(new Uri(url), request, ct).ConfigureAwait(false)
-            : await IpcAsync(url, request, ct).ConfigureAwait(false);
+        try
+        {
+            return scheme.Length > 0
+                ? await WebSocketAsync(new Uri(url), request, limit.Token).ConfigureAwait(false)
+                : await IpcAsync(url, request, limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("the node did not reply in time");
+        }
     }
 
     private static async Task<byte[]> WebSocketAsync(Uri url, byte[] request, CancellationToken ct)

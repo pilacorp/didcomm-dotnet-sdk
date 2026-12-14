@@ -84,8 +84,11 @@ public sealed class EthRpcClient(string url) : IChainClient
 
     private static byte[] Data(JsonElement e)
     {
-        var s = e.ValueKind == JsonValueKind.String ? e.GetString()! : "";
-        if (!s.StartsWith("0x", StringComparison.Ordinal)) throw new InvalidOperationException($"invalid hex data: {e.GetRawText()}");
-        return Hex.Decode(s);
+        // hexutil.Bytes takes 0x or 0X, and "" as no bytes; Hex.Decode strips only 0x, and would also strip a second one.
+        if (e.ValueKind != JsonValueKind.String) throw new InvalidOperationException($"invalid hex data: {e.GetRawText()}");
+        var s = e.GetString()!;
+        if (s.Length == 0) return [];
+        if (!s.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || s.Length % 2 == 1) throw new InvalidOperationException($"invalid hex data: {e.GetRawText()}");
+        return Convert.FromHexString(s.AsSpan(2));
     }
 }

@@ -17,7 +17,7 @@ D2-A16 | ✅ same | VmOps purposes; VmOpsTests
 D2-A17 | ✅ same | Rfc8785.Transform and the now public Rfc8785.NumberToJson; Rfc8785Tests
 D2-A18 | ✅ same | IDidSigner, DefaultDidSigner; GeneratorTests
 D2-A19 | ✅ same | Issuer, IssueDidPayload, IssuerSignature; GeneratorTests.CapabilityPayloadAndItsRefusals
-D2-A20 | ✅ same | RpcTests, RpcTransportTests (http, ws, IPC)
+D2-A20 | ✅ same | RpcTests, RpcTransportTests (http, ws, IPC; ws/IPC end at the 100 s HttpClient deadline; a scheme-less host:port is refused as url.Parse refuses it; eth_call data takes 0X and "" as hexutil.Bytes does)
 D2-A21 | ✅ same | CreateDidTx, SetDocumentHashTx, SetDocumentHashByIssuerTx; GeneratorTests
 D2-A22 | ✅ same | GetCapabilityEpoch, GetNonce, DidRegistry.HasRole/SubtreeWriterRole; RpcTests (no CancellationToken: HttpClient 100s timeout)
 D2-A23 | ✅ same | DidRegistry.DecodeWriterAnchors; SubDidRuleTests.WriterAnchorDecodeRefusals, RpcTests.ReceiptIsDecodedFromJson
