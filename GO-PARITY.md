@@ -11,13 +11,13 @@ Go SDK in every case. Per-case results are in [`parity/`](parity/), one line per
 | 3 | Common support | 209 | 0 | 0 | 0 |
 | 4 | Proofs and canonicalization | 279 | 1 | 0 | 1 |
 | 5 | jose | 193 | 0 | 0 | 0 |
-| 6 | digitalcredential (SD-JWT VC) | 355 | 0 | 1 | 3 |
+| 6 | digitalcredential (SD-JWT VC) | 356 | 0 | 0 | 3 |
 | 7 | DID v1 | 34 | 0 | 0 | 2 |
 | 8 | DID v2 | 192 | 0 | 0 | 0 |
 | 9 | DIDComm | 22 | 0 | 0 | 0 |
 | 10 | On-chain VC verification | 55 | 0 | 0 | 1 |
 | 11 | VC batch anchoring | 39 | 0 | 0 | 0 |
-| | **Total** | **1820** | **1** | **1** | **11** |
+| | **Total** | **1821** | **1** | **0** | **11** |
 
 The one difference is **DI-105**: `JwtProof2020` binds the token to the document. Go does not, and the reference says
 not to copy that.
@@ -51,7 +51,10 @@ Verifying a credential from an outside party? Turn these on (see README).
 
 - JSON-LD documents deeper than 256 levels are refused (Go: 10000). DID document, status list and schema sizes are
   unbounded by default, as in Go, and configurable (`MaxResponseBytes`, `MaxListBytes`, `CredentialSchemaValidator.MaxSchemaBytes`).
-- A `DidResolver` (SD-JWT VC) drops a `revoked`/`expires` time in year 0, which `DateTimeOffset` cannot hold (DC-M05).
+- Schema references: a schema file reached from two referrers with different drafts takes the first referrer's draft; `$id` scopes
+  are not used to match a `$ref` to its document; a fetched file reached only by a pointer is read whole (an unreferenced bad
+  `definitions` entry in it is an error, Go skips it).
+- ws and IPC RPC calls end after a fixed 100 s (the `HttpClient` default); there is no per-call cancellation.
 - A `$ref` inside a schema from a custom loader reaches public http(s) only.
 - Schema numbers beyond `System.Decimal`, and RFC 5322 comment or group e-mail addresses, are refused.
 - `DateTime` contents cannot carry an arbitrary offset. Chain id <= 0 is refused. Anchor receipts have no parser.
