@@ -1,59 +1,47 @@
-using System;
-using Org.BouncyCastle.Crypto.Parameters;
-using Org.BouncyCastle.Crypto.Agreement;
-using Org.BouncyCastle.Crypto.Generators;
-using Org.BouncyCastle.Security;
+using Org.BouncyCastle.Asn1.Sec;
+using BcBigInt = Org.BouncyCastle.Math.BigInteger;
 
 namespace Pila.CredentialSdk.DidComm;
 
 public static class Ecdh
 {
-    public static byte[] GetFromKeys(string senderPubHex, string receiverPrivHex)
+    /// <summary>
+    /// secp256k1 ECDH: the raw 32-byte X coordinate of the shared point, no KDF. The public key may be
+    /// compressed, uncompressed or hybrid, in hex without "0x". As in Go the private key is not range
+    /// checked: its first 32 bytes are taken mod n, and a key that reduces to zero (empty, 0, n) yields 32 zero
+    /// bytes, which anyone knows.
+    /// </summary>
+    /// <param name="senderPubHex">The other side's public key.</param>
+    /// <param name="receiverPrivHex">The own private key.</param>
+    /// <param name="refuseZeroKey">Pass true to get an error instead of the all-zero secret.</param>
+    public static byte[] GetFromKeys(string senderPubHex, string receiverPrivHex, bool refuseZeroKey = false)
     {
+        var pub = Decode(senderPubHex, "failed to decode sender public key");
+        var curve = SecNamedCurves.GetByName("secp256k1");
+        Org.BouncyCastle.Math.EC.ECPoint point;
         try
         {
-            var senderPubBytes = Convert.FromHexString(senderPubHex);
-            var receiverPrivBytes = Convert.FromHexString(receiverPrivHex);
-            
-            // Create secp256k1 curve parameters
-            var curve = Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetByName("secp256k1");
-            var domainParams = new ECDomainParameters(curve.Curve, curve.G, curve.N, curve.H);
-            
-            // Parse sender public key
-            var senderPubKey = new ECPublicKeyParameters("EC", 
-                curve.Curve.DecodePoint(senderPubBytes), domainParams);
-            
-            // Parse receiver private key
-            var receiverPrivKey = new ECPrivateKeyParameters("EC", 
-                new Org.BouncyCastle.Math.BigInteger(1, receiverPrivBytes), domainParams);
-            
-            // Perform ECDH key agreement
-            var agreement = new ECDHBasicAgreement();
-            agreement.Init(receiverPrivKey);
-            var sharedSecret = agreement.CalculateAgreement(senderPubKey);
-            
-            // Convert to byte array
-            var sharedSecretBytes = sharedSecret.ToByteArray();
-            if (sharedSecretBytes.Length > 32)
-            {
-                // Take last 32 bytes if longer
-                var result = new byte[32];
-                Array.Copy(sharedSecretBytes, sharedSecretBytes.Length - 32, result, 0, 32);
-                return result;
-            }
-            else if (sharedSecretBytes.Length < 32)
-            {
-                // Pad with zeros if shorter
-                var result = new byte[32];
-                Array.Copy(sharedSecretBytes, 0, result, 32 - sharedSecretBytes.Length, sharedSecretBytes.Length);
-                return result;
-            }
-            
-            return sharedSecretBytes;
+            // 33 or 65 bytes only: DecodePoint would also read the one-byte point at infinity.
+            if (pub.Length is not (33 or 65)) throw new ArgumentException($"invalid public key length: {pub.Length}");
+            point = curve.Curve.DecodePoint(pub);
         }
-        catch (Exception ex)
+        catch (Exception e)
         {
-            throw new InvalidOperationException($"ECDH key derivation failed: {ex.Message}", ex);
+            throw new InvalidOperationException($"failed to parse sender public key: {e.Message}", e);
         }
+
+        var priv = Decode(receiverPrivHex, "failed to decode receiver private key");
+        var d = new BcBigInt(1, priv.AsSpan(0, Math.Min(priv.Length, 32)).ToArray()).Mod(curve.N);
+        if (d.SignValue == 0)
+        {
+            return refuseZeroKey ? throw new InvalidOperationException("invalid receiver private key: zero scalar") : new byte[32];
+        }
+        return point.Multiply(d).Normalize().AffineXCoord.GetEncoded();
+    }
+
+    private static byte[] Decode(string hex, string error)
+    {
+        try { return Convert.FromHexString(hex); }
+        catch (FormatException e) { throw new InvalidOperationException($"{error}: {e.Message}", e); }
     }
 }

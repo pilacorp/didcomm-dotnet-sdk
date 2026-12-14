@@ -1,0 +1,34 @@
+{
+ "crossDid": {
+  "document": "{\"@context\":[\"https://www.w3.org/ns/credentials/v2\",{\"@vocab\":\"https://example.org/vocab#\"}],\"credentialSubject\":{\"age\":30,\"id\":\"did:example:subject\",\"name\":\"Nguyen Van A\"},\"id\":\"urn:uuid:cross-1\",\"issuer\":\"did:example:p256\",\"proof\":[{\"created\":\"2026-12-08T03:20:08Z\",\"cryptosuite\":\"ecdsa-rdfc-2019\",\"proofPurpose\":\"assertionMethod\",\"proofValue\":\"z3jVxTK93nwQ1H63w33257F1gbJ7znJhiSLtYw34RfzgVaoPpqG4PiGDKpLwXrPpJRtrNsHbugH7dBUAMcDNVRHoD\",\"type\":\"DataIntegrityProof\",\"verificationMethod\":\"did:example:p256#key-1\"},{\"created\":\"2026-12-08T03:20:08Z\",\"jws\":\"eyJhbGciOiJSUzI1NiIsImI2NCI6ZmFsc2UsImNyaXQiOlsiYjY0Il19..wz984AcKN7lScziGftBDtUNvVv-ogfvlJn1JaAj2Hh_vIVhgEGj7_5wuiktPv-5M7EP-e3H80Bui0M-hL7kotI3TIHHGJz6Gp2nR-pHeoMo8IXpGcEdqRGfQ9dAu3avs93g9Ucr1hamKFqLozCLKF1qIp2Py_LjqH_twhAvWr-akK2VkTDZ5R6DVzRw8KtBbjWrVNCMv5QIYcud0g4KCiwex8nFeXzpfVTWPex9LslTlBcy8Zi4b9-SHolkPKQ6HLcZSK5w5NApJWyfgxImVxA3sZgJ8hOEc25mJ-8BBIDoU8bmY56G39OYlyVsriNjE609bTO5sTWmNszngX65_Zg\",\"proofPurpose\":\"assertionMethod\",\"type\":\"JsonWebSignature2020\",\"verificationMethod\":\"did:example:delegate-rsa#key-1\"}],\"type\":[\"VerifiableCredential\"]}",
+  "e": "AQAB",
+  "n": "3N5H8J-Vt4-QPPVmdSas4td8yCkOqeDaX_Psx1HaZ9gps8yvt-vPwB1dXev-xz1BTEJD2BQIPmUzaVCIGENS1p66jlIf0tsFyM14wDbEMdZGvYGDSYeQtTffgDj5Z2zPNrPvL-7TuwRMo79E0EiStTbGLn9sjKMubotz3_agDiY6on79XbdZk4ShJyCj3ZxkTofA9IhVfILXT6euNVsjN4OyTvVuJBKpXYwAwprXWtrEK1cKI2Cy0lhqnJRa-k0frCOG5tuu_udQX9gPUcBPnGeMouqSyRxdw3OJ-o_RxnUH6PVp9snUeqtsWPbk9bZA8cI2xDO-m_waMtbrhwHyZQ"
+ },
+ "toJson": {
+  "input": "{\"zeta\":1,\"Alpha\":2,\"é\":\"é ü 中 😀\",\"😀\":1,\"￿\":2,\"html\":\"\u003ca href=\\\"x\\\"\u003e\u0026amp;\u003c/a\u003e\",\"sep\":\"a b c\",\"ctl\":\"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001f/\\\\\",\"\u003ck\u0026\u003e\":true,\"nums\":[0,-0,-0.0,1.0,1e2,100.50,0.000001,1e-7,1.5E-10,1e20,1e21,1.25e+30,123456789012345678,9007199254740993,-9223372036854775808,18446744073709551615,3.141592653589793,5e-324,1.7976931348623157e308],\"nest\":{\"b\":[null,false,{}, []],\"a\":{\"y\":1,\"x\":2}},\"dup\":1,\"dup\":2}",
+  "output": "{\"\\u003ck\\u0026\\u003e\":true,\"Alpha\":2,\"ctl\":\"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001f/\\\\\",\"dup\":2,\"html\":\"\\u003ca href=\\\"x\\\"\\u003e\\u0026amp;\\u003c/a\\u003e\",\"nest\":{\"a\":{\"x\":2,\"y\":1},\"b\":[null,false,{},[]]},\"nums\":[0,-0,-0,1,100,100.5,0.000001,1e-7,1.5e-10,100000000000000000000,1e+21,1.25e+30,123456789012345680,9007199254740992,-9223372036854776000,18446744073709552000,3.141592653589793,5e-324,1.7976931348623157e+308],\"sep\":\"a b c\",\"zeta\":1,\"é\":\"é ü 中 😀\",\"￿\":2,\"😀\":1}",
+  "typedOutput": "{\"bytes\":\"AQL/\",\"f\":1e+21,\"g\":0.1,\"i\":9007199254740993,\"m\":{\"a\":2.5,\"b\":1},\"n\":0,\"nil\":null,\"s\":[\"\\u003c\",\"\\u0026\"],\"u\":18446744073709551615}"
+ },
+ "util": {
+  "added": "{\"a\":1,\"b\":\"two\",\"c\":null}",
+  "arrayFails": true,
+  "customFields": "{\"a\":1,\"big\":9007199254740993,\"name\":\"ignored\",\"z\":\"\\u003ccustom\\u003e\"}",
+  "data": "{\"name\":\"An\",\"age\":0,\"tags\":null,\"Name\":\"Binh\",\"extra\":{\"k\":[1,2]},\"x\":null,\"big\":9007199254740993}",
+  "deepCopy": "{\"a\":1,\"b\":{\"c\":[{\"d\":99}]},\"e\":null}",
+  "deepSource": "{\"a\":1,\"b\":{\"c\":[{\"d\":2}]},\"e\":null}",
+  "except": "{\"b\":2,\"c\":null}",
+  "fromText": "{\"a\":1,\"big\":9007199254740993,\"n\":9007199254740992,\"name\":\"x\",\"z\":\"\\u003ccustom\\u003e\"}",
+  "marshaled": "{\"a\":1,\"big\":9007199254740993,\"name\":\"An\",\"z\":\"\\u003ccustom\\u003e\"}",
+  "merged": "{\"a\":1,\"big\":9007199254740993,\"name\":\"An\",\"z\":\"\\u003ccustom\\u003e\"}",
+  "nilMapIsNil": true,
+  "nothing": "null",
+  "rest": "{\"Name\":\"Binh\",\"age\":0,\"big\":9007199254740992,\"extra\":{\"k\":[1,2]},\"preset\":1,\"tags\":null,\"x\":null}",
+  "select": "{\"a\":1,\"c\":null,\"missing\":null}",
+  "shallow": "{\"a\":1,\"b\":2,\"c\":null}",
+  "splitFields": "{\"a\":1,\"c\":null}",
+  "splitRest": "{\"b\":2}",
+  "toMap": "{\"big\":9007199254740992,\"k\":2}",
+  "toMapStruct": "{\"age\":3,\"name\":\"An\"}",
+  "value": "{\"name\":\"Binh\"}"
+ }
+}

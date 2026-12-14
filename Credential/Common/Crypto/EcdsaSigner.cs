@@ -12,15 +12,21 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.Crypto;
 public static class EcdsaSigner
 {
     /// <summary>
-    /// Signs a message using ECDSA with secp256k1, producing a 65-byte [r, s, v] signature.
+    /// Signs a message using ECDSA with secp256k1, producing a 65-byte [r, s, v] signature (v is always 0, not a
+    /// real recovery id). JWS callers must write only the first 64 bytes: Go refuses a 65-byte JWS signature.
     /// </summary>
     public static byte[] Sign(byte[] message, string hexPrivateKey)
     {
         try
         {
             // Remove 0x prefix if present
-            var privKeyHex = hexPrivateKey.StartsWith("0x") ? hexPrivateKey.Substring(2) : hexPrivateKey;
+            var privKeyHex = hexPrivateKey.StartsWith("0x", StringComparison.Ordinal) ? hexPrivateKey.Substring(2) : hexPrivateKey;
             var privKeyBytes = Convert.FromHexString(privKeyHex);
+            // Go takes a 32-byte scalar only (go-ethereum ToECDSA); a shorter one is a mistyped key, not a small one.
+            if (privKeyBytes.Length != 32)
+            {
+                throw new ArgumentException("invalid length, need 256 bits");
+            }
 
             // Create secp256k1 curve parameters
             var curve = Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetByName("secp256k1");
@@ -36,9 +42,16 @@ public static class EcdsaSigner
             // Sign
             var signature = signer.GenerateSignature(message);
 
+            // Fold s to the low half of the order, as Go's signer does (a high-S signature is refused by verifiers)
+            var sValue = signature[1];
+            if (sValue.CompareTo(curve.N.ShiftRight(1)) > 0)
+            {
+                sValue = curve.N.Subtract(sValue);
+            }
+
             // Convert to 65-byte format [r, s, v]
             var r = signature[0].ToByteArrayUnsigned();
-            var s = signature[1].ToByteArrayUnsigned();
+            var s = sValue.ToByteArrayUnsigned();
 
             // Ensure r and s are 32 bytes each
             var rBytes = new byte[32];

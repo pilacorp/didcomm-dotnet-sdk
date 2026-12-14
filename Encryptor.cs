@@ -6,9 +6,11 @@ namespace Pila.CredentialSdk.DidComm;
 
 public static class Encryptor
 {
-    public static string Encrypt(byte[] key, string plaintext)
+    public static string Encrypt(byte[] key, string plaintext) => Encrypt(key, Encoding.UTF8.GetBytes(plaintext));
+
+    /// <summary>As <see cref="Encrypt(byte[], string)"/> for a payload that is not text (Go's string carries any bytes).</summary>
+    public static string Encrypt(byte[] key, byte[] plaintextBytes)
     {
-        var plaintextBytes = Encoding.UTF8.GetBytes(plaintext);
         var (nonce, ciphertext, tag) = AesGcmHelper.EncryptAesGcm(key, plaintextBytes);
 
         return JweBuilder.BuildJwe(nonce, ciphertext, tag);
