@@ -74,7 +74,7 @@ public partial class JsonMap
                 {
                     throw new InvalidOperationException($"parse P-256 jwk: unsupported curve: {jwk.Crv}");
                 }
-                if (!EcdsaRawVerifier.VerifyP256(VerificationMethodMaterial.EcPublicKeyFromEntry(vm), SHA256.HashData(input), signature))
+                if (!EcdsaRawVerifier.VerifyP256(VerificationMethodMaterial.EcPublicKeyForKind(vm, VerificationMethodKeyKind.P256), SHA256.HashData(input), signature))
                 {
                     throw new InvalidOperationException("JsonWebSignature2020 ES256 signature verification failed");
                 }

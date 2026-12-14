@@ -82,7 +82,7 @@ public class JsonCredential : ICredential
         var options = PrepareSigning(opts);
         var (vm, kind) = ResolveSigningMethod(options);
         var suite = JsonMapType.SigningSuiteForKey(kind);
-        var publicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
+        var publicKey = VerificationMethodMaterial.EcPublicKeyForKind(vm, kind);
         var signer = signerFor(kind);
 
         if (suite == JsonMapType.EcdsaSecp256k1Signature2019)

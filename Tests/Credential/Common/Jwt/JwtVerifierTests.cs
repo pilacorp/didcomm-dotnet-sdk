@@ -122,6 +122,25 @@ public class JwtVerifierTests
     }
 
     [Fact]
+    public void MethodWithJwkAndHexOnDifferentCurves_IsRefused()
+    {
+        // The kind (and so the required alg) comes from the P-256 JWK; the old hex key would have verified.
+        var doc = SecpDoc(VictimDid, VictimPriv);
+        using var p256 = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var pt = p256.ExportParameters(false).Q;
+        doc.VerificationMethod![0].PublicKeyJwk = new Jwk
+        {
+            Kty = "EC", Crv = "P-256", X = Util.Base64UrlEncode(pt.X!), Y = Util.Base64UrlEncode(pt.Y!)
+        };
+        var resolver = new MapResolver();
+        resolver.Add(doc);
+
+        var token = BuildVcJwt(VictimPriv, VictimDid + "#key-1", VictimDid, alg: "ES256");
+        var ex = Assert.ThrowsAny<Exception>(() => JwtVerifier.Verify(token, resolver));
+        Assert.Contains("on another curve", ex.Message);
+    }
+
+    [Fact]
     public void Forgery_VictimKidButAttackerSignature_IsRejected()
     {
         // Attacker uses the victim's real kid but cannot produce the victim's

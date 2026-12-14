@@ -108,11 +108,13 @@ credential, vì vậy khi xác minh credential từ bên ngoài, hãy bật các
 var strictStatus = new StatusListClient(allowPrivateHosts: false) { RequireData = true, MaxResponseBytes = 1 << 20 };
 credential.Verify(
     CredentialOpts.WithResolver(new VerificationMethodResolver(didServiceUrl, allowPrivateHosts: false)),
+    CredentialOpts.WithCheckRevocation(),
     CredentialOpts.WithStatusListClient(strictStatus),
     CredentialOpts.WithSchemaValidation(),
     CredentialOpts.WithSchemaLoader(id => trustedSchemas[id]));
 ```
 
+- `WithCheckRevocation()`: không có tùy chọn này thì không kiểm tra thu hồi và `strictStatus` không bao giờ được gọi.
 - `allowPrivateHosts: false`: không gọi địa chỉ nội bộ / loopback. Địa chỉ được kiểm tra ngay tại chỗ kết nối (không bị DNS rebinding, không đi qua proxy từ biến môi trường) và mọi lần redirect. Nếu truyền `httpClient` riêng thì client đó phải tự làm như vậy (`ResolverGuard.CreateGuardedHandler(false)`), và client tự theo redirect sẽ bị từ chối.
 - `WithSchemaValidation()`: không có tùy chọn này thì schema không được kiểm tra, `WithSchemaLoader` đứng một mình không có tác dụng.
 - `RequireData = true`: phản hồi status list thiếu `data` là lỗi (mặc định coi là chưa bị thu hồi).
@@ -210,7 +212,7 @@ Giải mã JWE string thành plaintext sử dụng AES-GCM.
 - `jweString` (string): JWE JSON string
 - `sharedKey` (byte[]): Shared key từ ECDH
 
-**Returns:** `string` - Decrypted plaintext
+**Returns:** `string` - Decrypted plaintext, đọc như UTF-8. Byte không phải UTF-8 được thay bằng U+FFFD (Go trả nguyên byte); payload có thể là nhị phân thì dùng `Decryptor.DecryptJweBytes(jweString, sharedKey)` (trả `byte[]`).
 
 **Example:**
 
@@ -321,8 +323,8 @@ catch (InvalidOperationException)
 
 | Error                                            | Cause              | Solution                            |
 | ------------------------------------------------ | ------------------ | ----------------------------------- |
-| `ECDH key derivation failed`                     | Invalid key format | Ensure keys are valid hex strings   |
-| `Decryption failed: authentication tag mismatch` | Wrong shared key   | Verify ECDH key agreement           |
+| `failed to parse sender public key` / `failed to decode receiver private key` | `Ecdh.GetFromKeys` (`InvalidOperationException`): key is not valid hex or not a 33/65-byte public key | Ensure keys are valid hex strings |
+| `CryptographicException` (e.g. `decryption failed: iv must be 12 bytes`, or the authentication tag does not match) | `DecryptJwe`: malformed JWE or wrong shared key | Verify ECDH key agreement |
 | `invalid proof` / `Proof verification failed`    | Invalid proof      | Check the VP/VC and the signer's DID document |
 
 ### Troubleshooting

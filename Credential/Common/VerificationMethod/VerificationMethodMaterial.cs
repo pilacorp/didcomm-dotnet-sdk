@@ -22,6 +22,28 @@ public static class VerificationMethodMaterial
         throw new InvalidOperationException($"verification method '{vm.Id}' has no public key material");
     }
 
+    /// <summary>
+    /// The key a caller will use once it has decided, from <see cref="VerificationMethodKeyKindExtensions.FromEntry"/>,
+    /// what the method holds. The kind prefers the JWK and the key prefers publicKeyHex, so a method carrying both
+    /// could name one curve and sign with another; refuse that.
+    /// </summary>
+    public static ECPublicKeyParameters EcPublicKeyForKind(VerificationMethodEntry vm, VerificationMethodKeyKind kind)
+    {
+        var key = EcPublicKeyFromEntry(vm);
+        var crv = kind switch
+        {
+            VerificationMethodKeyKind.P256 => "P-256",
+            VerificationMethodKeyKind.Secp256k1 => "secp256k1",
+            _ => throw new InvalidOperationException($"verification method '{vm.Id}' holds no EC key of kind {kind}")
+        };
+        if (!Multikey.IsCurve(key, crv))
+        {
+            throw new InvalidOperationException(
+                $"verification method '{vm.Id}' declares a {crv} key but its key material is on another curve");
+        }
+        return key;
+    }
+
     /// <summary>Compressed or uncompressed secp256k1 point in hex, "0x" optional.</summary>
     public static ECPublicKeyParameters Secp256k1PublicKeyFromHex(string publicKeyHex)
     {

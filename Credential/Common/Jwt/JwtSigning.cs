@@ -48,7 +48,7 @@ public sealed class SigningKey
         {
             Id = vm.Id,
             Alg = JwtVerifier.AlgForKeyKind(kind),
-            PublicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm)
+            PublicKey = VerificationMethodMaterial.EcPublicKeyForKind(vm, kind)
         };
     }
 

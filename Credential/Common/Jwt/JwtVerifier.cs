@@ -80,7 +80,7 @@ public static class JwtVerifier
                 $"JWT alg \"{alg}\" does not match verification method '{vm.Id}', which holds a {kind} key");
         }
 
-        var publicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
+        var publicKey = VerificationMethodMaterial.EcPublicKeyForKind(vm, kind);
 
         var signingString = parts[0] + "." + parts[1];
         byte[] signature;

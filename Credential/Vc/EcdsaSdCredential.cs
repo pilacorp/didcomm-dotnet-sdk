@@ -35,7 +35,7 @@ public class EcdsaSdCredential : ICredential
             throw new InvalidOperationException($"unsupported key kind {kind} for ecdsa-sd-2023 credential");
         }
         _base.Data.AddEcdsaSdBaseProof(signer.Sign, vm.Id, "assertionMethod", DotPathsToPointers(mandatoryPaths),
-            VerificationMethodMaterial.EcPublicKeyFromEntry(vm));
+            VerificationMethodMaterial.EcPublicKeyForKind(vm, kind));
     }
 
     /// <summary>

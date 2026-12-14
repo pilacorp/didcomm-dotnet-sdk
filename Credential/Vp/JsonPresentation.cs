@@ -84,7 +84,7 @@ public class JsonPresentation : IPresentation
             throw new InvalidOperationException($"verification method \"{vm.Id}\" has an unrecognized key type");
         }
         var suite = JsonMapType.SigningSuiteForKey(kind);
-        var publicKey = VerificationMethodMaterial.EcPublicKeyFromEntry(vm);
+        var publicKey = VerificationMethodMaterial.EcPublicKeyForKind(vm, kind);
         var signer = signerFor(kind);
 
         if (suite == JsonMapType.EcdsaSecp256k1Signature2019)
