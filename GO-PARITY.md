@@ -49,11 +49,10 @@ Verifying a credential from an outside party? Turn these on (see README).
 
 ## Remaining edge differences inside "same" rows
 
-- JSON-LD documents deeper than 256 levels are refused (Go: 10000). DID document, status list and schema sizes are
+- JWT and SD-JWT payloads, DID documents, status lists and schemas nest at most 256 levels (Go: 10000); JSON-LD documents take 10000 as Go does, at the cost of a large temporary stack per operation. DID document, status list and schema sizes are
   unbounded by default, as in Go, and configurable (`MaxResponseBytes`, `MaxListBytes`, `CredentialSchemaValidator.MaxSchemaBytes`).
 - An RPC call without a `CancellationToken` ends after 100 s (the `HttpClient` default); Go waits for the caller's ctx only.
-- `DateTime` contents cannot carry an arbitrary offset.
-- Some `@base` values, a gzip header with reserved flags, and a DID of `.` or `..` behave differently.
+- `DateTimeOffset` holds only whole-minute offsets within ±14:00, so a Go `FixedZone` beyond that cannot be written (`ValidFromAt`/`ValidUntilAt`).
 - A caller's own context client that auto-redirects is not counted per request.
 - Cancellation raises `OperationCanceledException`; rare socket errors keep .NET's wording.
 - Where Go panics or exits, .NET returns an error.
