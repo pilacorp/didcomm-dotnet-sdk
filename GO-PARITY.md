@@ -34,7 +34,7 @@ Verifying a credential from an outside party? Turn these on (see README).
 | Default | Effect | Strict option |
 |---|---|---|
 | DID resolver and status client reach private hosts and follow redirects | The status list URL comes from the credential (SSRF) | `allowPrivateHosts: false` (every dialed address is checked, redirects included) |
-| A schema is loaded by `credentialSchema.id`, `file://` included | A credential can make the SDK read a local file | `WithSchemaLoader` |
+| A schema is loaded by `credentialSchema.id`, `file://` included | A credential can make the SDK read a local file | `WithSchemaLoader`; `WithSchemaRefsPublicOnly()` limits the `$ref`s of a loaded schema to public http(s) |
 | A status response without `data` means "not revoked" | Fails open | `StatusListClient.RequireData` |
 | ECDH accepts a private key that reduces to zero | The shared secret is all zeros | `refuseZeroKey: true` |
 
@@ -51,12 +51,7 @@ Verifying a credential from an outside party? Turn these on (see README).
 
 - JSON-LD documents deeper than 256 levels are refused (Go: 10000). DID document, status list and schema sizes are
   unbounded by default, as in Go, and configurable (`MaxResponseBytes`, `MaxListBytes`, `CredentialSchemaValidator.MaxSchemaBytes`).
-- Schema references: a schema file reached from two referrers with different drafts takes the first referrer's draft; `$id` scopes
-  are not used to match a `$ref` to its document; a fetched file reached only by a pointer is read whole (an unreferenced bad
-  `definitions` entry in it is an error, Go skips it).
 - An RPC call without a `CancellationToken` ends after 100 s (the `HttpClient` default); Go waits for the caller's ctx only.
-- A `$ref` inside a schema from a custom loader reaches public http(s) only.
-- Schema numbers beyond `System.Decimal`, and RFC 5322 comment or group e-mail addresses, are refused.
 - `DateTime` contents cannot carry an arbitrary offset.
 - Some `@base` values, a gzip header with reserved flags, and a DID of `.` or `..` behave differently.
 - A caller's own context client that auto-redirects is not counted per request.
