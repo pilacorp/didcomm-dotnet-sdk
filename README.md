@@ -119,6 +119,7 @@ credential.Verify(
 - `WithSchemaValidation()`: không có tùy chọn này thì schema không được kiểm tra, `WithSchemaLoader` đứng một mình không có tác dụng.
 - `RequireData = true`: phản hồi status list thiếu `data` là lỗi (mặc định coi là chưa bị thu hồi).
 - `WithSchemaLoader`: (cùng `WithSchemaValidation()`) không đọc file hay URL tùy ý do credential chỉ định.
+- `WithSchemaRefsPublicOnly()`: (cùng `WithSchemaLoader`) `$ref` bên trong schema do loader trả về chỉ được đọc từ http(s) công khai. Không có tùy chọn này, `$ref` đó được đọc như Go: bất kỳ host nào hoặc file.
 - Giới hạn tải về (DID document, status list, schema) mặc định không có, như Go. Đặt `MaxResponseBytes` / `MaxListBytes` (resolver, status client) hoặc `CredentialSchemaValidator.MaxSchemaBytes` nếu cần giới hạn.
 - `Ecdh.GetFromKeys(..., refuseZeroKey: true)`: từ chối private key cho ra shared secret toàn số 0.
 

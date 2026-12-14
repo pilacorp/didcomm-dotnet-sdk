@@ -265,7 +265,7 @@ internal static class CredentialHelper
     public static void RunChecks(CredentialData document, CredentialOptions options, Action verifyProof,
         Action? checkTimeClaims = null)
     {
-        if (options.IsValidateSchema) CredentialSchemaValidator.Validate(document, options.SchemaLoader);
+        if (options.IsValidateSchema) CredentialSchemaValidator.Validate(document, options.SchemaLoader, options.SchemaRefsPublicOnly);
         if (options.IsCheckRevocation) CheckRevocation(document, options);
         if (options.IsVerifyProof) verifyProof();
         if (options.IsCheckExpiration)

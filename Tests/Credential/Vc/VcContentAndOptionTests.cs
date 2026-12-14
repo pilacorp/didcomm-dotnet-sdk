@@ -444,6 +444,24 @@ public class VcContentAndOptionTests
     }
 
     [Fact]
+    public void SchemaValidation_ARefInALoadersSchema_ReadsAFileAsGoDoes_UnlessPublicOnly()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, """{"required":["credentialSubject"]}""");
+            var schema = "{\"allOf\":[{\"$ref\":\"file://" + file + "\"}]}";
+            JwtCredential.NewJwtCredential(WithSchema(), SchemaOpts(schema));
+            Rejects(() => JwtCredential.NewJwtCredential(WithSchema(), [.. SchemaOpts(schema), CredentialOpts.WithSchemaRefsPublicOnly()]),
+                "failed to validate schema");
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
     public void SchemaValidation_RunsOnTheReconstructedSdJwt() // VC-072
     {
         var sd = SignedJose(WithSchema(), opts: CredentialOpts.WithSdSelectivePaths("credentialSubject.age"));

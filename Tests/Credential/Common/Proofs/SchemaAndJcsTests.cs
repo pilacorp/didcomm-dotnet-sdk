@@ -153,7 +153,7 @@ public class SchemaAndJcsTests
     }
 
     [Fact]
-    public void WithoutALoader_FetchesAnyHost_ALoadersRefsStayPublic()
+    public void WithoutALoader_FetchesAnyHost_ALoadersRefsAreReadAsGoReadsThem_UnlessPublicOnly()
     {
         using var stub = new LoopbackRedirects(path => path switch
         {
@@ -165,12 +165,28 @@ public class SchemaAndJcsTests
         Assert.StartsWith("credential validation failed", e!.Message);
         Assert.Equal(new[] { "/moved", "/root", "/string" }, stub.Paths);
 
+        // A $ref in a loader's schema is read as Go reads it: a loopback host and a file are both read ...
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, """{"type":"string"}""");
+            Assert.Null(Error(Vc(), "{\"properties\":{\"issuer\":{\"$ref\":\"file://" + file + "\"}}}"));
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+        Assert.StartsWith("credential validation failed", Error(Vc(), "{\"properties\":{\"issuer\":{\"$ref\":\"" + stub.Url + "/string\"}}}"));
+        Assert.Equal(4, stub.Paths.Count);
+
+        // ... unless the caller asks for public http(s) only.
         foreach (var target in new[] { stub.Url + "/string", "file:///etc/passwd" })
         {
-            var restricted = Error(Vc(), "{\"properties\":{\"issuer\":{\"$ref\":\"" + target + "\"}}}");
+            var schema = "{\"properties\":{\"issuer\":{\"$ref\":\"" + target + "\"}}}";
+            var restricted = Record.Exception(() => CredentialSchemaValidator.Validate(Vc(), _ => Encoding.UTF8.GetBytes(schema), publicRefsOnly: true))?.Message;
             Assert.StartsWith("failed to validate schema", restricted);
         }
-        Assert.Equal(3, stub.Paths.Count);
+        Assert.Equal(4, stub.Paths.Count);
     }
 
     // VC-063 (Go TestCreateJWTCredentialWithValidateSchema): only WithSchemaValidation, no custom loader.

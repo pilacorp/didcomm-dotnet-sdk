@@ -227,6 +227,12 @@ public class CredentialOptions
 {
     public bool IsValidateSchema { get; set; }
     public Func<string, byte[]>? SchemaLoader { get; set; }
+
+    /// <summary>
+    /// A <c>$ref</c> inside a schema from <see cref="SchemaLoader"/> reaches public http(s) addresses only. Off by
+    /// default: Go reads whatever the reference names, a file included.
+    /// </summary>
+    public bool SchemaRefsPublicOnly { get; set; }
     public bool IsVerifyProof { get; set; }
     public bool IsCheckExpiration { get; set; }
     public TimeSpan Leeway { get; set; }
@@ -308,11 +314,20 @@ public static class CredentialOpts
     /// </summary>
     public static CredentialOpt WithSchemaValidation() => o => o.IsValidateSchema = true;
 
-    /// <summary>Supplies the schema bytes for a credentialSchema id (instead of fetching the id).</summary>
+    /// <summary>
+    /// Supplies the schema bytes for a credentialSchema id (instead of fetching the id). A <c>$ref</c> in what it
+    /// supplies is read as Go reads it, from any host or from a file; see <see cref="WithSchemaRefsPublicOnly"/>.
+    /// </summary>
     public static CredentialOpt WithSchemaLoader(Func<string, byte[]> loader) => o =>
     {
         if (loader != null) o.SchemaLoader = loader;
     };
+
+    /// <summary>
+    /// With <see cref="WithSchemaLoader"/>: a <c>$ref</c> in the schemas it supplies reaches public http(s)
+    /// addresses only, never a file or a private host (Go would read them).
+    /// </summary>
+    public static CredentialOpt WithSchemaRefsPublicOnly() => o => o.SchemaRefsPublicOnly = true;
 
     /// <summary>
     /// Enables proof verification during credential parsing.

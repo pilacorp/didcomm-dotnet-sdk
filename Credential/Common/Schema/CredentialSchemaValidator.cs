@@ -26,10 +26,19 @@ public static class CredentialSchemaValidator
     /// bytes for an id. Without it the id is loaded by reference as Go does (gojsonschema): an http or https URL on
     /// any host, private ones included, or <c>file://</c> with an absolute path, and so is every <c>$ref</c>. The
     /// credential therefore chooses what is read: for untrusted credentials pass a loader
-    /// (<c>CredentialOpts.WithSchemaLoader</c>) that serves only the schemas you trust. A <c>$ref</c> in a loader's
-    /// schema reaches public http(s) addresses only, never a file.
+    /// (<c>CredentialOpts.WithSchemaLoader</c>) that serves only the schemas you trust, and pass
+    /// <c>publicRefsOnly</c> to the overload below: a <c>$ref</c> in the loader's schema is otherwise read as Go reads
+    /// it (any host, or a file).
     /// </summary>
-    public static void Validate(IReadOnlyDictionary<string, object> credential, Func<string, byte[]>? loadSchema = null)
+    public static void Validate(IReadOnlyDictionary<string, object> credential, Func<string, byte[]>? loadSchema = null) =>
+        Validate(credential, loadSchema, publicRefsOnly: false);
+
+    /// <summary>
+    /// As the overload above. With <paramref name="publicRefsOnly"/> a <c>$ref</c> inside a schema that came from
+    /// <paramref name="loadSchema"/> reaches public http(s) addresses only, never a file or a private host. It does not
+    /// change how a schema read by its id is handled.
+    /// </summary>
+    public static void Validate(IReadOnlyDictionary<string, object> credential, Func<string, byte[]>? loadSchema, bool publicRefsOnly)
     {
         ArgumentNullException.ThrowIfNull(credential);
         var instance = JsonSerializer.SerializeToElement(credential, GoShape.Deep);
@@ -56,16 +65,14 @@ public static class CredentialSchemaValidator
             {
                 throw new InvalidOperationException("credentialSchema.id must be a non-empty string");
             }
-            Validate(instance, id, loadSchema);
+            Validate(instance, id, loadSchema, publicRefsOnly);
         }
     }
 
-    private static void Validate(JsonElement instance, string id, Func<string, byte[]>? loadSchema)
+    private static void Validate(JsonElement instance, string id, Func<string, byte[]>? loadSchema, bool publicRefsOnly)
     {
         EvaluationResults results;
-        var run = new Run(instance);
-        // Once a file has been read, no message repeats anything of a schema.
-        var readFile = false;
+        var run = new Run(instance, loadSchema != null && publicRefsOnly);
         try
         {
             var options = new EvaluationOptions
@@ -74,7 +81,9 @@ public static class CredentialSchemaValidator
                 RequireFormatValidation = true,
                 OutputFormat = OutputFormat.List,
             };
-            JsonSchema schema;
+            // Every $ref was answered while the schema was read (a copy of what it names), so the library fetches nothing.
+            options.SchemaRegistry.Fetch = _ => throw new InvalidOperationException("failed to validate schema: unresolved reference");
+            JsonNode? root;
             if (loadSchema != null)
             {
                 var bytes = loadSchema(id);
@@ -82,17 +91,25 @@ public static class CredentialSchemaValidator
                 {
                     throw new InvalidOperationException("failed to load schema via custom loader: schema is empty");
                 }
-                schema = Parse(Encoding.UTF8.GetString(bytes), run, null, root: true);
-                options.SchemaRegistry.Fetch = uri => FetchPublic(uri, run);
+                root = ParseJson(Encoding.UTF8.GetString(bytes));
+                run.ParseReferences(root, GoUrl.Empty, pooled: true);
             }
             else
             {
-                schema = ByReference(id, options, run, ref readFile);
-                options.SchemaRegistry.Fetch = uri => Parse(ReadReference(uri.AbsoluteUri, ref readFile), run, uri, root: false);
+                root = run.GetDocument(Reference(id)).Doc;
             }
+            // Go compiles the document, or what the pointer of its id names, under that one's own $schema, else Hybrid.
+            var draft = SchemaUrl(root) ?? Draft.Hybrid;
+            root = root?.DeepClone();
+            AsGoReadsIt(root, draft, run);
+            if (root is JsonObject rootObject && run.Library.Count > 0 && (rootObject["definitions"] ?? (rootObject["definitions"] = new JsonObject())) is JsonObject definitions)
+            {
+                foreach (var (name, copy) in run.Library) definitions[name] = copy;
+            }
+            var schema = JsonSchema.FromText(root?.ToJsonString() ?? "null");
             results = schema.Evaluate(JsonSerializer.SerializeToNode(instance, GoShape.Deep), options);
         }
-        catch (Exception) when (readFile)
+        catch (Exception) when (run.ReadFile)
         {
             throw new InvalidOperationException("failed to validate schema: a schema read from a file could not be used");
         }
@@ -105,27 +122,34 @@ public static class CredentialSchemaValidator
         }
         if (!results.IsValid)
         {
-            if (readFile) throw new InvalidOperationException("credential validation failed");
+            if (run.ReadFile) throw new InvalidOperationException("credential validation failed");
             var errors = results.Details.Where(d => d.Errors != null)
                 .SelectMany(d => d.Errors!.Select(error => $"{d.InstanceLocation}: {error.Value}"));
             throw new InvalidOperationException("credential validation failed: " + string.Join("; ", errors));
         }
     }
 
-    // The whole document, or what the JSON pointer in its fragment names (any other fragment is ignored).
-    private static JsonSchema ByReference(string reference, EvaluationOptions options, Run run, ref bool readFile)
+    // gojsonreference NewJsonReference of a credentialSchema id.
+    private static GoUrl Reference(string reference)
     {
-        var text = ReadReference(reference, ref readFile);
-        var cut = reference.IndexOf('#');
-        Uri.TryCreate(cut < 0 ? reference : reference[..cut], UriKind.Absolute, out var baseUri);
-        var pointer = baseUri != null && cut >= 0 && Uri.UnescapeDataString(reference[(cut + 1)..]) is var p && p.StartsWith('/') ? p : null;
-        var schema = Parse(text, run, baseUri, root: true, pointer);
-        if (baseUri == null) return schema;
-        schema.BaseUri = baseUri; // a relative $ref is read from beside the schema
-        if (pointer == null) return schema;
-        options.SchemaRegistry.Register(schema);
-        return JsonSchema.FromText(new JsonObject { ["$ref"] = schema.BaseUri.AbsoluteUri + reference[cut..] }.ToJsonString());
+        try
+        {
+            return GoUrl.Parse(reference);
+        }
+        catch (FormatException)
+        {
+            throw Unloadable("the id is not a URL");
+        }
     }
+
+    private static JsonNode? ParseJson(string text)
+    {
+        // Go json.Decoder: the first value is read and what follows it is ignored; a repeated member takes the last.
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { MaxDepth = GoShape.MaxDepth });
+        using var document = JsonDocument.ParseValue(ref reader);
+        return GoShape.LastWins(document.RootElement);
+    }
+
 
     /// <summary>
     /// Largest schema read by reference. Go (gojsonschema) has no limit and no timeout, so neither has the default.
@@ -135,7 +159,7 @@ public static class CredentialSchemaValidator
 
     // gojsonschema NewReferenceLoader: a URL with scheme and host (only http(s) can be fetched), or file:// with an
     // absolute path. Go has no size limit and no timeout.
-    private static string ReadReference(string reference, ref bool readFile)
+    private static string ReadReference(string reference, Run run)
     {
         var parts = Url.Parse(reference) ?? throw Unloadable("the id is not a URL");
         var text = reference.Split('#')[0];
@@ -149,7 +173,7 @@ public static class CredentialSchemaValidator
         {
             if (file)
             {
-                readFile = true;
+                run.ReadFile = true;
                 using var stream = File.OpenRead(FilePath(rest[2..]));
                 return Encoding.UTF8.GetString(StatusListClient.ReadBounded(stream, MaxSchemaBytes, "schema"));
             }
@@ -174,11 +198,13 @@ public static class CredentialSchemaValidator
             ? Uri.UnescapeDataString(written.Replace('+', ' '))
             : Uri.UnescapeDataString(written).Replace('+', ' ');
 
-    private static JsonSchema FetchPublic(Uri uri, Run run)
+    // Strict loaders only: a $ref in a schema the loader supplied reaches public http(s) addresses, never a file or a
+    // private host (Go reads whatever the reference names).
+    private static string FetchPublic(string reference)
     {
         try
         {
-            return Parse(ContextFetcher.FetchJson(uri).ToString(Newtonsoft.Json.Formatting.None), run, uri, root: false);
+            return ContextFetcher.FetchJson(new Uri(reference.Split('#')[0])).ToString(Newtonsoft.Json.Formatting.None);
         }
         catch (InvalidOperationException e)
         {
@@ -186,24 +212,28 @@ public static class CredentialSchemaValidator
         }
     }
 
-    // What a validation run knows: the instance's strings, which Go's regexps are run against up front (see Rewrite),
-    // the draft of the root schema (for a document no $ref was seen to reach), and what Follow and Parse share.
+    // What a validation run knows: the instance's strings, which Go's regexps are run against up front (see Rewrite), and
+    // gojsonschema's pool of documents with the schema of every $ref read so far.
     private sealed class Run
     {
         public readonly HashSet<string> Strings = []; // string values and member names: what a pattern can see
         public readonly HashSet<string> Names = [];   // member names: what a patternProperties key can see
-        public Draft RootDraft = Draft.Hybrid;
-        // The document being parsed: where it was read from, its JSON, and the draft its own $schema names.
-        public Uri? Base;
-        public JsonNode? Doc;
-        public Draft? DocDraft;
-        // Every schema read so far, so that one reached twice (by position and by $ref) is rewritten once.
-        public readonly HashSet<JsonNode> Seen = new(ReferenceEqualityComparer.Instance);
-        // $defs maps met, for what no $ref reached (see Parse), and the $refs to other documents: where, and from which draft.
-        public readonly List<(JsonObject Defs, Draft Draft)> Defs = [];
-        public readonly Dictionary<string, List<(string Pointer, Draft Draft)>> Referenced = [];
+        public bool ReadFile;                          // something was read from a file: no message may repeat it
 
-        public Run(JsonElement instance) => Collect(instance);
+        // schemaPool: a document by the reference it is known by (its location, or an id inside a document), with the
+        // draft of the $schema of the document that holds it.
+        private readonly Dictionary<string, (JsonNode? Doc, Draft? Draft)> _pool = [];
+        // referencePool: every reference printed as Go prints it that has been read, with the name of its copy.
+        private readonly Dictionary<string, string> _copies = [];
+        // The copies, each read under the draft Go gives the reference that reached it; the compiled schema keeps them.
+        public readonly Dictionary<string, JsonNode?> Library = [];
+        private readonly bool _publicRefsOnly;
+
+        public Run(JsonElement instance, bool publicRefsOnly)
+        {
+            _publicRefsOnly = publicRefsOnly;
+            Collect(instance);
+        }
 
         private void Collect(JsonElement e)
         {
@@ -225,81 +255,162 @@ public static class CredentialSchemaValidator
                     break;
             }
         }
+
+        // The name of the copy of what a $ref names. The first reference to be read decides the draft, as Go's
+        // referencePool does: the same reference printed the same way is one schema, a different one is another.
+        public string CopyOf(string written, Draft draft)
+        {
+            GoUrl reference;
+            try
+            {
+                reference = GoUrl.Parse(written);
+            }
+            catch (FormatException e)
+            {
+                throw new InvalidOperationException($"failed to validate schema: {e.Message}");
+            }
+            var key = reference.ToString();
+            if (_copies.TryGetValue(key, out var name)) return name;
+            name = "pila-go-" + _copies.Count;
+            _copies[key] = name;
+            var (document, own) = GetDocument(reference);
+            // A document without a $schema of its own is read under the draft of the schema that holds the $ref.
+            var under = own ?? draft;
+            var isBoolean = document is JsonValue b && b.GetValueKind() is JsonValueKind.True or JsonValueKind.False;
+            if (document is not JsonObject && !isBoolean)
+            {
+                throw new InvalidOperationException("failed to validate schema: a schema must be an object");
+            }
+            if (isBoolean && under == Draft.Draft4) throw new InvalidOperationException("failed to validate schema: a schema must be an object");
+            var copy = document!.DeepClone();
+            AsGoReadsIt(copy, under, this);
+            Library[name] = copy;
+            return name;
+        }
+
+        // schemaPool.parseReferences: records the ids a document holds and makes every $ref in it absolute. A document
+        // is read only after this, so a $ref (and the id its scope gives) means the same wherever it is reached from.
+        public void ParseReferences(JsonNode? document, GoUrl reference, bool pooled)
+        {
+            var key = reference.ToString();
+            if (pooled && _pool.ContainsKey(key)) throw new InvalidOperationException("failed to validate schema: reference already exists");
+            var draft = SchemaUrl(document);
+            var error = Absolutize(document, reference, draft);
+            if (pooled) _pool[key] = (document, draft);
+            if (error != null) throw new InvalidOperationException("failed to validate schema: " + error);
+        }
+
+        // schemaPool.parseReferencesRecursive: an error ends the walk of that schema only, and is the caller's to drop.
+        private string? Absolutize(JsonNode? node, GoUrl reference, Draft? draft)
+        {
+            switch (node)
+            {
+                case JsonArray array:
+                    foreach (var item in array.ToList()) Absolutize(item, reference, draft);
+                    return null;
+                case JsonObject map:
+                    var scope = reference;
+                    var idKey = map.ContainsKey("id") ? "id" : "$id";
+                    if (map[idKey] is JsonValue idValue && idValue.TryGetValue<string>(out var id))
+                    {
+                        try
+                        {
+                            var inherited = reference.Inherits(GoUrl.Parse(id));
+                            var name = inherited.ToString();
+                            if (_pool.ContainsKey(name)) return $"reference already exists: \"{name}\"";
+                            _pool[name] = (map, draft);
+                            scope = inherited;
+                        }
+                        catch (FormatException)
+                        {
+                        }
+                    }
+                    if (map["$ref"] is JsonValue refValue && refValue.TryGetValue<string>(out var written))
+                    {
+                        try
+                        {
+                            map["$ref"] = scope.Inherits(GoUrl.Parse(written)).ToString();
+                        }
+                        catch (FormatException)
+                        {
+                        }
+                    }
+                    foreach (var (name, value) in map.ToList())
+                    {
+                        // const and enum are read literally; the members of these maps are not schemas but hold some
+                        if (name is "const" or "enum") continue;
+                        if (name is "properties" or "dependencies" or "patternProperties")
+                        {
+                            if (value is JsonObject members) foreach (var (_, member) in members.ToList()) Absolutize(member, scope, draft);
+                        }
+                        else
+                        {
+                            Absolutize(value, scope, draft);
+                        }
+                    }
+                    return null;
+                default:
+                    return null;
+            }
+        }
+
+        // schemaPool.GetDocument: what a reference names, with the draft of the $schema of the document it is in.
+        public (JsonNode? Doc, Draft? Draft) GetDocument(GoUrl reference)
+        {
+            var key = reference.ToString();
+            if (_pool.TryGetValue(key, out var known)) return known;
+            var location = reference.WithoutFragment();
+            if (_pool.TryGetValue(location.ToString(), out var pooled))
+            {
+                var found = (At(pooled.Doc, reference.Pointer), pooled.Draft);
+                _pool[key] = found;
+                return found;
+            }
+            if (!reference.IsCanonical) throw Unloadable("the reference must be canonical: an http(s) URL, or file:// with an absolute path");
+            var document = ParseJson(_publicRefsOnly ? FetchPublic(key) : ReadReference(key, this));
+            try
+            {
+                ParseReferences(document, location, pooled: true);
+            }
+            catch (InvalidOperationException)
+            {
+                // Go does not look at the outcome: a document it cannot pool is still read, its references left as written.
+            }
+            Draft? draft;
+            try
+            {
+                draft = SchemaUrl(document);
+            }
+            catch (InvalidOperationException)
+            {
+                draft = null;
+            }
+            return (At(document, reference.Pointer), draft);
+        }
     }
 
     // gojsonschema reads $schema (AutoDetect): draft 4, 6 and 7 differ in keywords and in how exclusiveMinimum is
     // written; any other value, or none, is its hybrid of all three.
     private enum Draft { Hybrid, Draft4, Draft6, Draft7 }
 
-    // The compiled schema is the whole document, or what the pointer of its id names (that one's $schema, else Hybrid,
-    // is its draft). A document read through a $ref has the draft of its own $schema, else of the schema holding the
-    // $ref: the first one seen; ponytail: Go gives each referrer its own, and does not resolve $id scopes here.
-    private static JsonSchema Parse(string text, Run run, Uri? from, bool root, string? pointer = null)
+    // gojsonschema parseSchemaURL: the draft a document's $schema names, null for none or one it does not know.
+    private static Draft? SchemaUrl(JsonNode? document)
     {
-        // Go json.Decoder: the first value is read and what follows it is ignored; a repeated member takes the last.
-        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { MaxDepth = GoShape.MaxDepth });
-        using var document = JsonDocument.ParseValue(ref reader);
-        var node = GoShape.LastWins(document.RootElement);
-        var start = pointer == null ? node : Pointer(node, pointer);
-        var key = from?.GetLeftPart(UriPartial.Query);
-        var referrers = key != null && run.Referenced.TryGetValue(key, out var found) ? found : null;
-        var own = DraftOf(node, strict: root && pointer == null);
-        var draft = own ?? (root ? Draft.Hybrid : referrers?[0].Draft ?? run.RootDraft);
-        var startDraft = pointer == null ? draft : DraftOf(start, strict: true) ?? Draft.Hybrid;
-        if (root) run.RootDraft = startDraft;
-        (run.Base, run.Doc, run.DocDraft) = (from, node, own);
-        // The library reads $schema as a dialect to fetch; Go has used it for the draft only.
-        (node as JsonObject)?.Remove("$schema");
-        // What a $ref named, then the compiled schema, then the rest: each under its own draft, once.
-        foreach (var (at, referrerDraft) in referrers ?? [])
-        {
-            AsGoReadsIt(Pointer(node, at), own ?? referrerDraft, run);
-        }
-        AsGoReadsIt(start, startDraft, run);
-        AsGoReadsIt(node, draft, run);
-        // The library compiles every $defs entry, Go only those a $ref reaches: the rest is read if Go could read it,
-        // and otherwise made a schema nothing passes (it is not evaluated unless a $ref the walk missed reaches it).
-        for (var i = 0; i < run.Defs.Count; i++)
-        {
-            var (defs, defsDraft) = run.Defs[i];
-            foreach (var (name, entry) in defs.ToList())
-            {
-                if (entry != null && run.Seen.Contains(entry)) continue;
-                try
-                {
-                    if (entry is not JsonObject) throw new InvalidOperationException();
-                    AsGoReadsIt(entry, defsDraft, run);
-                }
-                catch (InvalidOperationException)
-                {
-                    defs[name] = new JsonObject { ["not"] = new JsonObject() };
-                }
-            }
-        }
-        run.Defs.Clear();
-        return JsonSchema.FromText(node?.ToJsonString() ?? "null");
-    }
-
-    // Go ignores a $schema it cannot read in a document it was sent to by a $ref; for the compiled schema it is an error.
-    private static Draft? DraftOf(JsonNode? node, bool strict)
-    {
-        if (node is not JsonObject o || !o.TryGetPropertyValue("$schema", out var value))
-        {
-            return null;
-        }
+        if (document is JsonValue boolean && boolean.GetValueKind() is JsonValueKind.True or JsonValueKind.False) return null;
+        if (document is not JsonObject o) throw new InvalidOperationException("failed to validate schema: schema is invalid");
+        if (!o.TryGetPropertyValue("$schema", out var value)) return null;
         if (value is not JsonValue v || !v.TryGetValue<string>(out var url))
         {
-            return strict ? throw new InvalidOperationException("failed to validate schema: $schema must be of type string") : null;
+            throw new InvalidOperationException("failed to validate schema: $schema must be of type string");
         }
-        if (!IsUriReference(url) && !url.Contains('\\'))
+        string canonical;
+        try
         {
-            return strict ? throw new InvalidOperationException("failed to validate schema: $schema is not a URL") : null;
+            canonical = GoUrl.Parse(url).ToString(); // Go compares url.String(): the scheme in lower case, and no "#" after an empty fragment
         }
-        // Go compares url.String(): the scheme in lower case, and no "#" after an empty fragment.
-        var canonical = url.EndsWith('#') ? url[..^1] : url;
-        if (Url.Parse(canonical) is { Scheme.Length: > 0 } parts)
+        catch (FormatException)
         {
-            canonical = parts.Scheme + canonical[parts.Scheme.Length..];
+            throw new InvalidOperationException("failed to validate schema: $schema is not a URL");
         }
         return canonical switch
         {
@@ -310,46 +421,32 @@ public static class CredentialSchemaValidator
         };
     }
 
-    // A JSON pointer ("/a/0/b", ~1 and ~0 escaped) into a document; null when it names nothing.
-    private static JsonNode? Pointer(JsonNode? node, string pointer)
+    // gojsonpointer Get: the token of an array is read as strconv.Atoi does, "~1" and then "~0" are undone in a key.
+    private static JsonNode? At(JsonNode? node, string? pointer)
     {
-        foreach (var raw in pointer.Split('/').Skip(1))
+        if (string.IsNullOrEmpty(pointer)) return node;
+        foreach (var token in pointer[1..].Split('/'))
         {
-            var token = raw.Replace("~1", "/").Replace("~0", "~");
-            node = node switch
+            switch (node)
             {
-                JsonObject o => o[token],
-                JsonArray a when int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var i) && i < a.Count => a[i],
-                _ => null,
-            };
+                case JsonObject o:
+                    if (!o.TryGetPropertyValue(token.Replace("~1", "/").Replace("~0", "~"), out node))
+                    {
+                        throw new InvalidOperationException("failed to validate schema: the pointer names no member");
+                    }
+                    break;
+                case JsonArray a:
+                    if (!long.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var index) || index < 0 || index >= a.Count)
+                    {
+                        throw new InvalidOperationException("failed to validate schema: the pointer names no item");
+                    }
+                    node = a[(int)index];
+                    break;
+                default:
+                    throw new InvalidOperationException("failed to validate schema: the pointer goes through a value that has no members");
+            }
         }
         return node;
-    }
-
-    // gojsonschema parses what a $ref names when it parses the schema holding the $ref, whatever key it sits under. A
-    // target in this document is read now; one in another is noted for Parse of that document, which the library
-    // fetches later, together with the draft of the schema holding the $ref.
-    private static void Follow(string reference, Draft draft, Run run)
-    {
-        var cut = reference.IndexOf('#');
-        var pointer = cut < 0 ? "" : Uri.UnescapeDataString(reference[(cut + 1)..]);
-        if (!pointer.StartsWith('/')) pointer = "";
-        var location = cut < 0 ? reference : reference[..cut];
-        Uri? target = null;
-        if (location.Length > 0 && !(run.Base == null ? Uri.TryCreate(location, UriKind.Absolute, out target) : Uri.TryCreate(run.Base, location, out target)))
-        {
-            return;
-        }
-        var key = target?.GetLeftPart(UriPartial.Query);
-        if (key == null || key == run.Base?.GetLeftPart(UriPartial.Query))
-        {
-            if (pointer.Length > 0) AsGoReadsIt(Pointer(run.Doc, pointer), run.DocDraft ?? draft, run);
-        }
-        else
-        {
-            if (!run.Referenced.TryGetValue(key, out var list)) run.Referenced[key] = list = [];
-            list.Add((pointer, draft));
-        }
     }
 
     // Annotations and later drafts' keywords: gojsonschema never looks at them, the library refuses a value of the
@@ -373,12 +470,35 @@ public static class CredentialSchemaValidator
     // decide patterns (see Rewrite). Only places where Go reads a schema are visited.
     private static void AsGoReadsIt(JsonNode? node, Draft draft, Run run)
     {
-        if (node == null || !run.Seen.Add(node) || node is not JsonObject o) return;
-        o.Remove("$schema"); // only a document's own counts (see Parse)
+        if (node is not JsonObject o) return;
+        o.Remove("$schema"); // only a document's own counts (see SchemaUrl)
         foreach (var name in GoIgnores) o.Remove(name);
-        if (o["$defs"] is not (null or JsonObject)) o.Remove("$defs");
-        if (o["$defs"] is JsonObject defs) run.Defs.Add((defs, draft));
-        if (o["$ref"] is JsonValue reference && reference.TryGetValue<string>(out var target)) Follow(target, draft, run);
+        o.Remove("$defs"); // Go reads what a $ref names, nothing else under it; the library would compile all of it
+        // Go reads the id its draft has, for its type and as the scope of the $refs. They are absolute already
+        // (ParseReferences) and the library is left nothing to resolve, so no id stays in the schema.
+        var idKey = draft == Draft.Draft4 || (draft == Draft.Hybrid && o.ContainsKey("id")) ? "id" : "$id";
+        if (o.ContainsKey(idKey))
+        {
+            if (o[idKey] is not JsonValue idValue || !idValue.TryGetValue<string>(out var idText))
+            {
+                throw new InvalidOperationException($"failed to validate schema: Invalid type. Expected: string, given: {idKey}");
+            }
+            try
+            {
+                _ = GoUrl.Parse(idText);
+            }
+            catch (FormatException e)
+            {
+                throw new InvalidOperationException($"failed to validate schema: {e.Message}");
+            }
+        }
+        o.Remove("id");
+        o.Remove("$id");
+        // Go reads what the $ref names when it reads this schema; the copy is what the library gets to resolve.
+        if (o["$ref"] is JsonValue reference && reference.TryGetValue<string>(out var target))
+        {
+            o["$ref"] = "#/definitions/" + run.CopyOf(target, draft);
+        }
         if (draft is Draft.Draft4)
         {
             foreach (var name in new[] { "const", "contains", "propertyNames", "if", "then", "else", "$id" }) o.Remove(name);
