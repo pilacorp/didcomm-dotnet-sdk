@@ -524,6 +524,34 @@ public class DidResolverTests
         foreach (var (name, vm, want) in cases) Assert.True(want == (await KeysOf(Document(L(vm), L(VmId)))).Count, name);
     }
 
+    // Go drops only its zero instant (year 1, in any offset). Year 0 and earlier are real past times there, and the soft
+    // reason keeps such a key; DidKeyInfo shows one as the first tick after MinValue, which .NET holds.
+    [Theory]
+    [InlineData("0000-01-01T00:00:00Z", 1)]
+    [InlineData("0000-12-31T23:59:59Z", 1)]
+    [InlineData("0001-01-01T00:00:00.000000001Z", 1)]
+    [InlineData("0001-01-01T00:00:00+01:00", 1)]
+    [InlineData("0001-01-01T00:00:00Z", 0)]
+    [InlineData("0001-01-01T01:00:00+01:00", 0)]
+    public async Task OnlyGoZeroTimeDropsTheKey(string revoked, int want)
+    {
+        var got = new List<DidKeyInfo>();
+        var keys = await KeysOf(Document(L(MultikeyVm("revoked", revoked, "revocationReason", "superseded")), L(VmId)), k => { got.Add(k); return true; });
+        Assert.Equal(want, keys.Count);
+        Assert.Equal(want, got.Count);
+        if (want == 1) Assert.True(got[0].Revoked < At && got[0].Revoked > DateTimeOffset.MinValue);
+        Assert.Equal(want, (await KeysOf(Document(L(MultikeyVm("revoked", revoked, "revocationReason", "superseded")), L(VmId)))).Count);
+    }
+
+    // Go: a nil Resolve result reads as no JSON object; Url "" is unset, so Url "" with Resolve set builds.
+    [Fact]
+    public async Task NullResolveResultAndEmptyUrl()
+    {
+        var r = Resolver(new DidResolverOptions { Url = "", Resolve = (_, _) => Task.FromResult<byte[]>(null!) });
+        Assert.Contains("not a valid JSON object", (await Throws<NoUsableKeyException>(r.GetKeysAsync(TestDid))).Message);
+        Assert.Throws<JoseException>(() => new DidResolver(new DidResolverOptions { Url = "" }));
+    }
+
     // A method it cannot use never reaches AcceptKey, so it cannot bring back a key the document does not offer.
     [Fact]
     public async Task AcceptKeyIsNotCalledForAKeyItCannotUse()

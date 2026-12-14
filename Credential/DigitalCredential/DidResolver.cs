@@ -86,7 +86,7 @@ public sealed class DidResolver : IIssuerKeyResolver
         ArgumentNullException.ThrowIfNull(options);
         if (string.IsNullOrEmpty(options.Url) == (options.Resolve == null))
             throw Errors.Invalid("didresolver: set exactly one of Url and Resolve");
-        if (options.Url != null)
+        if (!string.IsNullOrEmpty(options.Url))
         {
             var url = options.Url;
             // DID Resolution §9.1: every HTTPS binding MUST use TLS.
@@ -204,7 +204,7 @@ public sealed class DidResolver : IIssuerKeyResolver
         Dictionary<string, object?> top;
         try
         {
-            top = JoseJson.DecodeObject(body);
+            top = JoseJson.DecodeObject(body ?? []);
         }
         catch (JoseException)
         {
@@ -298,17 +298,18 @@ public sealed class DidResolver : IIssuerKeyResolver
         id.StartsWith(did + "#", StringComparison.Ordinal) && id.Length > did.Length + 1 && vm.GetValueOrDefault("controller") as string == did;
 
     // What vm says of its key's lifetime (CID §2.2). revoked and expires MUST be a dateTimeStamp, so one this reader cannot
-    // read might mean the key is gone: null, and the key is dropped before any accept function sees it. So is the zero time,
-    // which would show as no time at all and turn a key revoked long ago into one in force.
-    // ponytail: .NET cannot hold Go's year 0, so a year 0 time is dropped like year 1; both ended every key by default.
+    // read might mean the key is gone: null, and the key is dropped before any accept function sees it. So is Go's zero time
+    // (0001-01-01T00:00:00Z), which would show as no time at all and turn a key revoked long ago into one in force.
+    // Rfc3339.TryParse clamps what .NET cannot hold (year 0000, or before year 1 in UTC) to MinValue; that is a real past
+    // time in Go, kept here as the first tick after MinValue so a soft-revoked key stays as it does there.
     private static DidKeyInfo? KeyInfo(Dictionary<string, object?> vm, string id, DateTimeOffset now)
     {
         var times = new DateTimeOffset?[2];
         for (var i = 0; i < 2; i++)
         {
             if (!vm.TryGetValue(i == 0 ? "revoked" : "expires", out var value)) continue;
-            if (!Rfc3339.TryParse(value as string, out var time) || time == DateTimeOffset.MinValue) return null;
-            times[i] = time;
+            if (!Rfc3339.TryParse(value as string, out var time) || Rfc3339.IsGoZero((string)value!)) return null;
+            times[i] = time == DateTimeOffset.MinValue ? time.AddTicks(1) : time;
         }
         return new DidKeyInfo(id, times[0], times[1], vm.GetValueOrDefault("revocationReason") as string ?? "", now);
     }

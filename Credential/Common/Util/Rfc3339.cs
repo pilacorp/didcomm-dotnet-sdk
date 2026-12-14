@@ -37,6 +37,13 @@ public static class Rfc3339
         catch (ArgumentNullException) { value = default; return false; }
     }
 
+    /// <summary>Whether <paramref name="s"/> is Go's zero instant 0001-01-01T00:00:00Z (<c>time.Time.IsZero</c>), in any offset.</summary>
+    internal static bool IsGoZero(string s)
+    {
+        var (wall, nanos, offsetMinutes, yearZero) = ParseParts(s);
+        return !yearZero && nanos == 0 && wall.Ticks - offsetMinutes * TimeSpan.TicksPerMinute == 0;
+    }
+
     /// <summary>Go's <c>json.Marshal</c> of the time <c>json.Unmarshal</c> reads from <paramref name="s"/>.</summary>
     public static string Normalize(string s)
     {
