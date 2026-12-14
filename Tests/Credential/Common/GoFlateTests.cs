@@ -132,6 +132,26 @@ public class GoFlateTests
         }
     }
 
+    // Go's readHeader ignores the reserved FLG bits 5-7 and FTEXT (bit 0); Go main printed 01 02 03 for each of these
+    // headers, over a member that holds {1,2,3}. A set FEXTRA/FNAME/FCOMMENT/FHCRC bit with no field behind it fails.
+    [Theory]
+    [InlineData(0x01)]
+    [InlineData(0x20)]
+    [InlineData(0x40)]
+    [InlineData(0x80)]
+    [InlineData(0xe1)]
+    public void GzipReader_IgnoresReservedFlagBits(int flags)
+    {
+        var member = Gzip.Compress([1, 2, 3]);
+        member[3] = (byte)flags;
+        Assert.Equal(new byte[] { 1, 2, 3 }, Gzip.Decompress(member));
+        foreach (var field in new[] { 0x02, 0x04, 0x08, 0x10 })
+        {
+            member[3] = (byte)(flags | field);
+            Assert.Throws<InvalidDataException>(() => Gzip.Decompress(member));
+        }
+    }
+
     // Go gzip.NewReader + io.ReadAll on every single-bit flip, every truncation and a set of suffixes of seven valid
     // inputs (govec-rv-ecdsa/gzr): same accept or reject, same bytes. Trailing bytes that are not a whole member fail.
     [Fact]

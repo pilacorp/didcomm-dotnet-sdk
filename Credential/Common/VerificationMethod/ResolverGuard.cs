@@ -36,10 +36,10 @@ public static class ResolverGuard
         cts.CancelAfter(client.Timeout);
         ValidateUrl(url, allowPrivateHosts);
         using var response = followRedirects
-            ? await GoHttp.GetAsync(client, new Uri(url), cts.Token, next => ValidateUrl(next.OriginalString, allowPrivateHosts),
+            ? await GoHttp.GetAsync(client, GoHttp.AsWritten(url), cts.Token, next => ValidateUrl(next.OriginalString, allowPrivateHosts),
                 refuseClientRedirects: !allowPrivateHosts)
                 .ConfigureAwait(false)
-            : await SendOnceAsync(client, new Uri(url), cts.Token).ConfigureAwait(false);
+            : await SendOnceAsync(client, GoHttp.AsWritten(url), cts.Token).ConfigureAwait(false);
         if (response.StatusCode != HttpStatusCode.OK)
         {
             throw new HttpRequestException($"{what} API returned non-200 status: {(int)response.StatusCode}");

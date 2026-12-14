@@ -30,6 +30,18 @@ internal static class GoHttp
         return handler;
     }
 
+    /// <summary>
+    /// The URL as net/http sends it: the path as written. System.Uri would drop a "." or ".." segment and decode %41, so
+    /// a DID of "." is requested as "base/." as Go does. What a URI cannot hold as written keeps System.Uri's escaping.
+    /// </summary>
+    public static Uri AsWritten(string url)
+    {
+        var parsed = new Uri(url);
+        return url.All(c => c is > ' ' and < '\x7f' and not '\\') && Url.EscapesWellFormed(url)
+            ? new Uri(url, new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true })
+            : parsed;
+    }
+
     /// <summary>A GET whose userinfo, as in net/http, becomes Basic authorization.</summary>
     public static HttpRequestMessage NewGet(Uri url) => new(HttpMethod.Get, url) { Headers = { Authorization = BasicAuthorization(url) } };
 

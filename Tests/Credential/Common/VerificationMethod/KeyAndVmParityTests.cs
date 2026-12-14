@@ -295,6 +295,25 @@ public class KeyAndVmParityTests
         Assert.Contains("did is empty", Assert.Throws<InvalidOperationException>(() => resolver.ResolveDocument("")).Message);
     }
 
+    // Printed by Go main's HTTPResolver against a recording server: a DID of "." or ".." is requested as written, not
+    // collapsed into the base path as System.Uri does.
+    [Theory]
+    [InlineData("", ".", "/.")]
+    [InlineData("", "..", "/..")]
+    [InlineData("/api", ".", "/api/.")]
+    [InlineData("/api", "..", "/api/..")]
+    [InlineData("/a/b", "..", "/a/b/..")]
+    [InlineData("/a/b", "...", "/a/b/...")]
+    [InlineData("/a/b", "%2e", "/a/b/%252e")]
+    [InlineData("/a/b", "a/..", "/a/b/a%2F..")]
+    [InlineData("/api", "did:x:.", "/api/did:x:.")]
+    public void HttpResolver_DotSegmentDid_IsRequestedAsWritten(string basePath, string did, string requested)
+    {
+        using var stub = new HttpStub(200, "{\"id\":\"x\"}");
+        new VerificationMethodResolver(stub.Url + basePath, allowPrivateHosts: true).ResolveDocument(did);
+        Assert.Equal($"GET {requested} HTTP/1.1", stub.Requests[0]);
+    }
+
     [Theory]
     [InlineData(201, "{\"id\":\"did:x\"}")]
     [InlineData(404, "{}")]
