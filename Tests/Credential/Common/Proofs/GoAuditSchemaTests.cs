@@ -21,7 +21,9 @@ public class GoAuditSchemaTests
     [InlineData("""{"exclusiveMinimum":true}""", "5", false)]
     [InlineData("""{"multipleOf":0}""", "\"a\"", false)]
     [InlineData("""{"type":["null","null"]}""", "null", false)]
-    [InlineData("""{"minimum":2}""", "1e308", false)]
+    [InlineData("""{"minimum":2}""", "1e308", true)]
+    [InlineData("""{"minimum":2}""", "1e-308", false)]
+    [InlineData("""{"maximum":1e400}""", "1e308", true)]
     public void Decision_MatchesGo(string keyword, string value, bool accepted)
     {
         var schema = "{\"properties\":{\"credentialSubject\":{\"properties\":{\"v\":" + keyword + "}}}}";
@@ -30,7 +32,7 @@ public class GoAuditSchemaTests
 
         var error = Record.Exception(() => CredentialSchemaValidator.Validate(credential, _ => Encoding.UTF8.GetBytes(schema)));
 
-        // 1e308 is Go-accepted but beyond the library's decimal: refused, as a clean error.
+        // 1e308 and 1e400 are beyond the library's decimal (see Rat): decided exactly, as Go does.
         Assert.True(accepted ? error == null : error is InvalidOperationException, error?.ToString() ?? "accepted");
     }
 }

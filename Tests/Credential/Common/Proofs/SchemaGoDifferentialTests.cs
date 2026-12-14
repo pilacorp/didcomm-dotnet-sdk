@@ -30,8 +30,23 @@ public class SchemaGoDifferentialTests
         }
     }
 
-    [Fact]
-    public void Verdicts_MatchGo()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // exact numbers (see Rat): every number decided here, whether or not the library could
+    public void Verdicts_MatchGo(bool exactNumbers)
+    {
+        CredentialSchemaValidator.ForceExactNumbers = exactNumbers;
+        try
+        {
+            VerdictsMatchGo();
+        }
+        finally
+        {
+            CredentialSchemaValidator.ForceExactNumbers = false;
+        }
+    }
+
+    private static void VerdictsMatchGo()
     {
         var path = Environment.GetEnvironmentVariable("SCHEMA_CASES")
             ?? Path.Combine(AppContext.BaseDirectory, "Credential/Common/Proofs/go-schema-cases.json");

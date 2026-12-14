@@ -69,10 +69,30 @@ public static class CredentialSchemaValidator
         }
     }
 
+    // The schema library reads a number into System.Decimal; gojsonschema holds it exactly. Most numbers read the same
+    // (see Rat.ReadsExactlyAsDecimal). When one does not, anywhere in the credential or in a schema, the run starts again
+    // with exact numbers: see Run.Allow.
+    [ThreadStatic]
+    internal static bool ForceExactNumbers;
+
+    private sealed class ExactNumbersNeeded : Exception;
+
     private static void Validate(JsonElement instance, string id, Func<string, byte[]>? loadSchema, bool publicRefsOnly)
     {
+        try
+        {
+            Validate(instance, id, loadSchema, publicRefsOnly, ForceExactNumbers);
+        }
+        catch (ExactNumbersNeeded)
+        {
+            Validate(instance, id, loadSchema, publicRefsOnly, exact: true);
+        }
+    }
+
+    private static void Validate(JsonElement instance, string id, Func<string, byte[]>? loadSchema, bool publicRefsOnly, bool exact)
+    {
         EvaluationResults results;
-        var run = new Run(instance, loadSchema != null && publicRefsOnly);
+        var run = new Run(instance, loadSchema != null && publicRefsOnly, exact);
         try
         {
             var options = new EvaluationOptions
@@ -91,7 +111,7 @@ public static class CredentialSchemaValidator
                 {
                     throw new InvalidOperationException("failed to load schema via custom loader: schema is empty");
                 }
-                root = ParseJson(Encoding.UTF8.GetString(bytes));
+                root = ParseJson(Encoding.UTF8.GetString(bytes), run);
                 run.ParseReferences(root, GoUrl.Empty, pooled: true);
             }
             else
@@ -107,7 +127,11 @@ public static class CredentialSchemaValidator
                 foreach (var (name, copy) in run.Library) definitions[name] = copy;
             }
             var schema = JsonSchema.FromText(root?.ToJsonString() ?? "null");
-            results = schema.Evaluate(JsonSerializer.SerializeToNode(instance, GoShape.Deep), options);
+            results = schema.Evaluate(run.Surrogate(JsonSerializer.SerializeToNode(instance, GoShape.Deep)), options);
+        }
+        catch (ExactNumbersNeeded)
+        {
+            throw;
         }
         catch (Exception) when (run.ReadFile)
         {
@@ -142,11 +166,12 @@ public static class CredentialSchemaValidator
         }
     }
 
-    private static JsonNode? ParseJson(string text)
+    private static JsonNode? ParseJson(string text, Run run)
     {
         // Go json.Decoder: the first value is read and what follows it is ignored; a repeated member takes the last.
         var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { MaxDepth = GoShape.MaxDepth });
         using var document = JsonDocument.ParseValue(ref reader);
+        run.Observe(document.RootElement);
         return GoShape.LastWins(document.RootElement);
     }
 
@@ -229,10 +254,73 @@ public static class CredentialSchemaValidator
         public readonly Dictionary<string, JsonNode?> Library = [];
         private readonly bool _publicRefsOnly;
 
-        public Run(JsonElement instance, bool publicRefsOnly)
+        // Exact numbers: the library never sees a number of the credential or of a schema. Each distinct number of the
+        // credential (as a float64, which is how Go compares an enum, const or unique entry) is replaced by an id, and
+        // what a schema asks of a number is answered here, exactly, for every number the credential holds (Allow).
+        public readonly bool Exact;
+        private readonly List<(int Id, Rat Value)> _classes = [];
+        private readonly Dictionary<long, int> _ids = [];
+
+        public Run(JsonElement instance, bool publicRefsOnly, bool exact)
         {
             _publicRefsOnly = publicRefsOnly;
+            Exact = exact;
             Collect(instance);
+        }
+
+        // A number of a document that the library would read differently from gojsonschema starts the run again, exact.
+        public void Observe(JsonElement e)
+        {
+            if (Exact) return;
+            switch (e.ValueKind)
+            {
+                case JsonValueKind.Number:
+                    if (!Rat.ReadsExactlyAsDecimal(e.GetRawText())) throw new ExactNumbersNeeded();
+                    break;
+                case JsonValueKind.Array:
+                    foreach (var item in e.EnumerateArray()) Observe(item);
+                    break;
+                case JsonValueKind.Object:
+                    foreach (var member in e.EnumerateObject()) Observe(member.Value);
+                    break;
+            }
+        }
+
+        // The id of a number as Go compares it (marshalWithoutNumber: a float64). A number no credential holds gets an
+        // id of its own below zero, which nothing in the credential has.
+        public int IdOf(string number)
+        {
+            var value = double.Parse(number, NumberStyles.Float, CultureInfo.InvariantCulture);
+            if (double.IsInfinity(value))
+            {
+                throw new InvalidOperationException($"failed to validate schema: json: cannot unmarshal number {number} into Go value of type float64");
+            }
+            var bits = BitConverter.DoubleToInt64Bits(value);
+            if (_ids.TryGetValue(bits, out var id)) return id;
+            _ids[bits] = id = -1 - _ids.Count(pair => pair.Value < 0);
+            return id;
+        }
+
+        // The credential, with every number its id.
+        public JsonNode? Surrogate(JsonNode? node) => Exact ? MapNumbers(node, IdOf) : node;
+
+        // What a number keyword (minimum, multipleOf, type integer ...) decides, as the schema the library gets instead:
+        // a number must be one of the ids of the credential's numbers that pass; anything else is not its business.
+        public JsonNode Allow(Func<Rat, bool> passes)
+        {
+            var notNumber = new JsonObject { ["not"] = new JsonObject { ["type"] = "number" } };
+            var ids = _classes.Where(c => passes(c.Value)).Select(c => (JsonNode?)JsonValue.Create(c.Id)).ToArray();
+            return ids.Length == 0
+                ? notNumber
+                : new JsonObject { ["anyOf"] = new JsonArray(notNumber, new JsonObject { ["enum"] = new JsonArray(ids) }) };
+        }
+
+        private void Classify(string number)
+        {
+            var bits = BitConverter.DoubleToInt64Bits(double.Parse(number, NumberStyles.Float, CultureInfo.InvariantCulture));
+            if (_ids.ContainsKey(bits) || !Rat.TryParse(number, out var value)) return;
+            _ids[bits] = _classes.Count + 1;
+            _classes.Add((_classes.Count + 1, value));
         }
 
         private void Collect(JsonElement e)
@@ -241,6 +329,10 @@ public static class CredentialSchemaValidator
             {
                 case JsonValueKind.String:
                     Strings.Add(e.GetString()!);
+                    break;
+                case JsonValueKind.Number:
+                    Observe(e);
+                    if (Exact) Classify(e.GetRawText());
                     break;
                 case JsonValueKind.Array:
                     foreach (var item in e.EnumerateArray()) Collect(item);
@@ -367,7 +459,7 @@ public static class CredentialSchemaValidator
                 return found;
             }
             if (!reference.IsCanonical) throw Unloadable("the reference must be canonical: an http(s) URL, or file:// with an absolute path");
-            var document = ParseJson(_publicRefsOnly ? FetchPublic(key) : ReadReference(key, this));
+            var document = ParseJson(_publicRefsOnly ? FetchPublic(key) : ReadReference(key, this), this);
             try
             {
                 ParseReferences(document, location, pooled: true);
@@ -527,9 +619,21 @@ public static class CredentialSchemaValidator
                 }
             }
         }
-        if (o["multipleOf"] is JsonValue m && m.TryGetValue<double>(out var factor) && factor <= 0)
+        if (o["multipleOf"] is JsonValue m && m.GetValueKind() == JsonValueKind.Number)
         {
-            throw new InvalidOperationException("failed to validate schema: multipleOf must be strictly greater than 0");
+            if (!Rat.TryParse(m.ToJsonString(), out var factor)) throw new InvalidOperationException("failed to validate schema: multipleOf must be of a number");
+            if (factor.Numerator.Sign <= 0) throw new InvalidOperationException("failed to validate schema: multipleOf must be strictly greater than 0");
+        }
+        // Go takes a length or a count only as an integer written in digits (json.Number.Int64): not 1e2, not 5.0.
+        foreach (var name in new[] { "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties" })
+        {
+            if (!o.ContainsKey(name)) continue;
+            if (o[name] is not JsonValue count || count.GetValueKind() != JsonValueKind.Number
+                || !long.TryParse(count.ToJsonString(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var length))
+            {
+                throw new InvalidOperationException($"failed to validate schema: {name} must be of an integer");
+            }
+            if (length < 0) throw new InvalidOperationException($"failed to validate schema: {name} must be greater than or equal to 0");
         }
         foreach (var name in new[] { "type", "enum", "required" })
         {
@@ -558,6 +662,88 @@ public static class CredentialSchemaValidator
             foreach (var (_, child) in map.ToList()) Child(child, draft, run, boolAllowed: false); // dependencies: names are skipped
         }
         Rewrite(o, run);
+        if (run.Exact) ExactNumbers(o, run);
+    }
+
+    // Exact numbers (see Run.Exact): what the number keywords of this schema decide is answered for the numbers of the
+    // credential, and the numbers an enum or const holds become the ids those numbers have there.
+    private static void ExactNumbers(JsonObject o, Run run)
+    {
+        var also = new List<JsonNode>();
+        foreach (var name in new[] { "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf" })
+        {
+            // a limit that is not a number is the library's to refuse
+            if (o[name] is not JsonValue limit || limit.GetValueKind() != JsonValueKind.Number) continue;
+            o.Remove(name);
+            if (!Rat.TryParse(limit.ToJsonString(), out var bound))
+            {
+                // Go ignores an exclusive bound it cannot read and refuses the others
+                if (name.StartsWith("exclusive", StringComparison.Ordinal)) continue;
+                throw new InvalidOperationException($"failed to validate schema: {name} must be of a number");
+            }
+            also.Add(run.Allow(name switch
+            {
+                "minimum" => x => x.CompareTo(bound) >= 0,
+                "maximum" => x => x.CompareTo(bound) <= 0,
+                "exclusiveMinimum" => x => x.CompareTo(bound) > 0,
+                "exclusiveMaximum" => x => x.CompareTo(bound) < 0,
+                _ => x => x.IsMultipleOf(bound),
+            }));
+        }
+        // integer: the ids are all integers, so the library is asked for a number and the integers are told apart here
+        if (o["type"] is JsonValue single && single.TryGetValue<string>(out var type) && type == "integer")
+        {
+            o["type"] = "number";
+            also.Add(run.Allow(x => x.IsInteger));
+        }
+        else if (o["type"] is JsonArray types && types.All(t => t is JsonValue v && v.GetValueKind() == JsonValueKind.String) && types.Any(t => t!.GetValue<string>() == "integer"))
+        {
+            var names = types.Select(t => t!.GetValue<string>()).ToList();
+            if (!names.Contains("number"))
+            {
+                also.Add(run.Allow(x => x.IsInteger));
+                names[names.IndexOf("integer")] = "number";
+            }
+            names.Remove("integer");
+            o["type"] = new JsonArray(names.Select(n => (JsonNode?)JsonValue.Create(n)).ToArray());
+        }
+        foreach (var name in new[] { "enum", "const" })
+        {
+            if (o[name] is not { } entries) continue;
+            var mapped = MapNumbers(entries, run.IdOf);
+            if (!ReferenceEquals(mapped, entries)) o[name] = mapped;
+        }
+        if (also.Count > 0 && (o["allOf"] ?? (o["allOf"] = new JsonArray())) is JsonArray all)
+        {
+            foreach (var extra in also) all.Add(extra);
+        }
+    }
+
+    // The node with each number replaced by what id makes of its text (a container is changed in place).
+    private static JsonNode? MapNumbers(JsonNode? node, Func<string, int> id)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                foreach (var (name, value) in o.ToList())
+                {
+                    var mapped = MapNumbers(value, id);
+                    if (!ReferenceEquals(mapped, value)) o[name] = mapped;
+                }
+                return o;
+            case JsonArray a:
+                for (var i = 0; i < a.Count; i++)
+                {
+                    var value = a[i];
+                    var mapped = MapNumbers(value, id);
+                    if (!ReferenceEquals(mapped, value)) a[i] = mapped;
+                }
+                return a;
+            case JsonValue v when v.GetValueKind() == JsonValueKind.Number:
+                return JsonValue.Create(id(v.ToJsonString()));
+            default:
+                return node;
+        }
     }
 
     // gojsonschema's marshalWithoutNumber: an entry as Go prints it after decoding into float64 and maps, so 1 and 1.0

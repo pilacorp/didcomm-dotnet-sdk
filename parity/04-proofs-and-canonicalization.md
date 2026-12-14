@@ -305,8 +305,15 @@ dotNetRDF is gone and credentials/v2 is Go's file again. What still differs, all
   sequence gives a derived proof that neither Go nor .NET can verify.
 - Go is not deterministic for interchangeable blank nodes (it can reject its own ecdsa-sd proof); .NET is.
 - Nested remote contexts follow Go's 1024-load limit; a thread whose stack cannot hold them gets ContextOverflowException.
-- credentialSchema: formats follow gojsonschema; email is Go net/mail ParseAddress (NetMail.cs; comments, groups and RFC 2047 words included; SchemaEmailGoTests, 1028 strings), a number beyond
-  decimal range is refused (JsonSchema.Net reads numbers into System.Decimal). Go's regexps (RE2) are run here
+- credentialSchema: formats follow gojsonschema; email is Go net/mail ParseAddress (NetMail.cs; comments, groups and RFC 2047 words included; SchemaEmailGoTests, 1028 strings), numbers are
+  held exactly as Go's big.Rat does (Schema/SchemaNumbers.cs): JsonSchema.Net reads them into System.Decimal, so when a
+  number of the credential or of a schema is not one a decimal holds as Go reads it (1e30, 5e-324, a 30-digit integer,
+  -0, 0.1000000000000000055511151231257827), the run starts again with every number of the credential replaced by an id
+  (its float64, as Go compares an enum, const or unique entry) and minimum, maximum, the exclusive bounds, multipleOf
+  and type integer answered here for those numbers (SchemaReferenceGoTests, go-schema-number-cases.json: 33 schemas
+  against 1134 numbers, go-schema-number-fuzz.json: 500 random schemas against 34 numbers, and every other schema case
+  run in this mode too). A length or count (minLength, maxItems ...)
+  is taken only as digits that fit an int64, as in Go (1e2 and 5.0 are refused). Go's regexps (RE2) are run here
   (Schema/Re2.cs, not .NET regex): a pattern is evaluated against the instance's strings and handed to the
   library as an alternation of the matches. \b and \B are ASCII-only as in Go and stay linear: for a pattern that has
   them every character from U+0080 on is replaced by a placeholder before matching (see the Re2 type comment), so
