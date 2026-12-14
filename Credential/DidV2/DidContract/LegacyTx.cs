@@ -14,7 +14,9 @@ public static class LegacyTx
         IDidSigner signer)
     {
         var toBytes = Hex.ToBytes(Hex.ToAddress(to));
-        var unsigned = Rlp.EncodeList(
+        // As go-ethereum's EIP155Signer, whatever the chain id. A negative one cannot be RLP-encoded, and Go hashes what
+        // it wrote then, which is nothing.
+        var digest = EthCrypto.Keccak256(chainId < 0 ? [] : Rlp.EncodeList(
             Rlp.EncodeInteger(nonce),
             Rlp.EncodeInteger(gasPrice),
             Rlp.EncodeInteger(gasLimit),
@@ -23,15 +25,16 @@ public static class LegacyTx
             Rlp.EncodeBytes(data),
             Rlp.EncodeInteger(chainId),
             Rlp.EncodeBytes([]),
-            Rlp.EncodeBytes([]));
-        var digest = EthCrypto.Keccak256(unsigned);
+            Rlp.EncodeBytes([])));
         var sig = signer.Sign(digest);
         if (sig.Length != 65 || sig[64] is not (0 or 1 or 27 or 28))
         {
             throw new InvalidOperationException("invalid signature: want r ‖ s ‖ v (65 bytes, v 0, 1, 27 or 28)");
         }
         var recId = sig[64] >= 27 ? sig[64] - 27 : sig[64];
-        var v = new BigInteger(chainId) * 2 + 35 + recId; // EIP-155; chain ids past 2^30 overflow an int
+        // EIP-155; chain id 0 is a plain signature (27 or 28). Chain ids past 2^30 overflow an int.
+        var v = chainId == 0 ? 27 + recId : new BigInteger(chainId) * 2 + 35 + recId;
+        if (v.Sign < 0) throw new InvalidOperationException("failed to serialize transaction: rlp: cannot encode negative big.Int");
         var signed = Rlp.EncodeList(
             Rlp.EncodeInteger(nonce),
             Rlp.EncodeInteger(gasPrice),

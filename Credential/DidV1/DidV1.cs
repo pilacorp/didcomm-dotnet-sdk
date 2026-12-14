@@ -143,15 +143,19 @@ public sealed class EthereumDidRegistry
     /// The same call for the key's own address with the pending nonce, gas price and gas estimate of the
     /// node. (Go means to do this but panics: its bound contract cannot estimate gas.)
     /// </summary>
-    public SignedTransaction ReGenerateSetAttributeTx(string privateKeyHex, string value)
+    public SignedTransaction ReGenerateSetAttributeTx(string privateKeyHex, string value) =>
+        ReGenerateSetAttributeTx(privateKeyHex, value, default);
+
+    /// <summary>As above; <paramref name="ct"/> ends the node reads (Go's ctx).</summary>
+    public SignedTransaction ReGenerateSetAttributeTx(string privateKeyHex, string value, CancellationToken ct)
     {
         var signer = Signer(privateKeyHex);
         var from = signer.GetAddress();
         var data = CallData(from, value);
         var rpc = new EthRpcClient(_rpcUrl);
-        var nonce = rpc.PendingNonceAt(from);
-        var gasPrice = rpc.SuggestGasPrice();
-        return Sign(data, nonce, gasPrice, rpc.EstimateGas(from, _contract, gasPrice, data), signer);
+        var nonce = rpc.PendingNonceAt(from, ct);
+        var gasPrice = rpc.SuggestGasPrice(ct);
+        return Sign(data, nonce, gasPrice, rpc.EstimateGas(from, _contract, gasPrice, data, ct), signer);
     }
 
     /// <summary>The 32 bytes of a secp256k1 key in hex, "0x" optional, 0 &lt; d &lt; n.</summary>
@@ -202,8 +206,7 @@ public sealed class EthereumDidRegistry
 
     private SignedTransaction Sign(byte[] data, ulong nonce, BigInteger gasPrice, ulong gasLimit, IDidSigner signer)
     {
-        // Go signs a transaction no node accepts when the chain id is unset; refuse instead.
-        if (_chainId <= 0) throw new InvalidOperationException("chain ID must be greater than 0");
+        // As Go, a chain id of 0 or below is signed too (go-ethereum's EIP155Signer, see LegacyTx); no node accepts it.
         var (txHex, txHash) = LegacyTx.Sign(_contract, nonce, gasPrice, gasLimit, data, _chainId, signer);
         return new SignedTransaction { TxHex = txHex, TxHash = txHash };
     }

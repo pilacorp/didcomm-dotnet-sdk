@@ -11,7 +11,7 @@ namespace Pila.CredentialSdk.DidComm.Credential.Common.Util;
 /// </summary>
 internal sealed class GoShape
 {
-    private enum Kind { String, Time, Any, Map, Pointer, Struct, List }
+    private enum Kind { String, Int, Time, Any, Map, Pointer, Struct, List }
 
     // ponytail: documents nest at most this deep (Go: 10000). The JSON-LD walk overflows a thread-pool stack somewhere
     // past 500 levels, which would end the process.
@@ -31,6 +31,8 @@ internal sealed class GoShape
         (_kind, _of, _fields) = (kind, of, fields ?? []);
 
     public static readonly GoShape String = new(Kind.String);
+    /// <summary>int: a JSON integer literal that fits 64 bits; "5.0", "1e2", a string or a bool is refused.</summary>
+    public static readonly GoShape Int = new(Kind.Int);
     /// <summary>*time.Time: every occurrence must be an RFC 3339 time (else <see cref="FormatException"/>).</summary>
     public static readonly GoShape Time = new(Kind.Time);
     /// <summary>interface{}: replaced whole.</summary>
@@ -78,9 +80,15 @@ internal sealed class GoShape
 
     private JsonNode? Into(JsonNode? current, JsonElement e)
     {
-        if (e.ValueKind == JsonValueKind.Null) return _kind is Kind.String or Kind.Struct ? current : null;
+        if (e.ValueKind == JsonValueKind.Null) return _kind is Kind.String or Kind.Int or Kind.Struct ? current : null;
         switch (_kind)
         {
+            case Kind.Int:
+                Expect(e, JsonValueKind.Number);
+                return long.TryParse(e.GetRawText(), System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out var n)
+                    ? JsonValue.Create(n)
+                    : throw new JsonException($"number {e.GetRawText()} does not fit an int");
             case Kind.String:
                 Expect(e, JsonValueKind.String);
                 return JsonValue.Create(e.GetString());
@@ -144,6 +152,7 @@ internal sealed class GoShape
     private JsonNode? Zero() => _kind switch
     {
         Kind.String => JsonValue.Create(""),
+        Kind.Int => JsonValue.Create(0L),
         Kind.Struct => new JsonObject(),
         _ => null,
     };

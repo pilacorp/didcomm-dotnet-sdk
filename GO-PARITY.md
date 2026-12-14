@@ -54,10 +54,10 @@ Verifying a credential from an outside party? Turn these on (see README).
 - Schema references: a schema file reached from two referrers with different drafts takes the first referrer's draft; `$id` scopes
   are not used to match a `$ref` to its document; a fetched file reached only by a pointer is read whole (an unreferenced bad
   `definitions` entry in it is an error, Go skips it).
-- ws and IPC RPC calls end after a fixed 100 s (the `HttpClient` default); there is no per-call cancellation.
+- An RPC call without a `CancellationToken` ends after 100 s (the `HttpClient` default); Go waits for the caller's ctx only.
 - A `$ref` inside a schema from a custom loader reaches public http(s) only.
 - Schema numbers beyond `System.Decimal`, and RFC 5322 comment or group e-mail addresses, are refused.
-- `DateTime` contents cannot carry an arbitrary offset. Chain id <= 0 is refused. Anchor receipts have no parser.
+- `DateTime` contents cannot carry an arbitrary offset.
 - Some `@base` values, a gzip header with reserved flags, and a DID of `.` or `..` behave differently.
 - A caller's own context client that auto-redirects is not counted per request.
 - Cancellation raises `OperationCanceledException`; rare socket errors keep .NET's wording.

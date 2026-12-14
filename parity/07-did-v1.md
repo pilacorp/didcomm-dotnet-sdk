@@ -20,7 +20,7 @@ D1-008 | ✅ same | DidV1Tests.GenerateDid
 D1-009 | ✅ same | DidV1Tests.GenerateDid
 D1-010 | ✅ same | DidV1Tests.GenerateDid
 D1-011 | ✅ same | DidV1Tests.GenerateDid; Go accepted 10 .NET results and rebuilt identical tx bytes
-D1-012 | ✅ same | DidV1Tests.SetAttributeTransactionsAreByteIdenticalToGo. Deliberate: chain id <= 0 is refused, Go signs it
+D1-012 | ✅ same | DidV1Tests.SetAttributeTransactionsAreByteIdenticalToGo, AnyChainIdIsSignedLikeGo (chain id 0 gives v 27/28, a negative one hashes what rlp wrote before failing, a negative v fails to serialise; hashes printed by Go main)
 D1-013 | ✅ same | DidV1Tests.SetAttributeTransactionsAreByteIdenticalToGo
 D1-014 | ✅ same | DidV1Tests.RegenerateStringifiesTheTypeLikeGo
 D1-015 | ✅ same | DidV1Tests.RegenerateStringifiesTheTypeLikeGo

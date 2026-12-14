@@ -132,10 +132,14 @@ public static class DidRegistry
     }
 
     /// <summary>Whether <paramref name="account"/> holds <paramref name="role"/> now (latest block).</summary>
-    public static bool HasRole(IChainClient caller, string registry, string role, string account)
+    public static bool HasRole(IChainClient caller, string registry, string role, string account) =>
+        HasRole(caller, registry, role, account, default);
+
+    /// <summary>As above; <paramref name="ct"/> ends the call (Go's ctx).</summary>
+    public static bool HasRole(IChainClient caller, string registry, string role, string account, CancellationToken ct)
     {
         var data = AbiCodec.EncodeFunction("hasRole(bytes32,address)", AbiValue.Bytes32(Hex.Decode(role)), AbiValue.Address(account));
-        var output = caller.CallContract(Hex.ToAddress(registry), data);
+        var output = caller.CallContract(Hex.ToAddress(registry), data, ct);
         if (output.Length != 32) throw new InvalidOperationException($"didcontract: hasRole returned {output.Length} bytes, want 32");
         if (output.AsSpan(0, 31).IndexOfAnyExcept((byte)0) >= 0 || output[31] > 1)
         {
@@ -223,11 +227,14 @@ public sealed class DidRegistryContract
     }
 
     /// <summary>getCapabilityEpoch(issuer) on the registry.</summary>
-    public ulong GetCapabilityEpoch(string signerAddr)
+    public ulong GetCapabilityEpoch(string signerAddr) => GetCapabilityEpoch(signerAddr, default);
+
+    /// <summary>As above; <paramref name="ct"/> ends the call (Go's ctx), else it ends at the 100 s deadline.</summary>
+    public ulong GetCapabilityEpoch(string signerAddr, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(signerAddr)) throw new InvalidOperationException("signer address is required");
         var data = AbiCodec.EncodeFunction("getCapabilityEpoch(address)", AbiValue.Address(signerAddr));
-        var output = Rpc().CallContract(Hex.ToAddress(_cfg.ContractAddress), data);
+        var output = Rpc().CallContract(Hex.ToAddress(_cfg.ContractAddress), data, ct);
         if (output.Length == 0) throw new InvalidOperationException("contract call failed: contract returned no data");
         if (output.Length % 32 != 0) throw new InvalidOperationException($"contract call failed: improperly formatted output of {output.Length} bytes");
         var epoch = new BigInteger(output.AsSpan(0, 32), isUnsigned: true, isBigEndian: true);
@@ -235,7 +242,10 @@ public sealed class DidRegistryContract
     }
 
     /// <summary>The pending nonce of <paramref name="address"/>.</summary>
-    public ulong GetNonce(string address) => Rpc().PendingNonceAt(address);
+    public ulong GetNonce(string address) => GetNonce(address, default);
+
+    /// <summary>As above; <paramref name="ct"/> ends the call (Go's ctx).</summary>
+    public ulong GetNonce(string address, CancellationToken ct) => Rpc().PendingNonceAt(address, ct);
 
     private EthRpcClient Rpc() =>
         _rpc ?? throw new InvalidOperationException("RPC client is not initialized, please check RPC URL and try again");

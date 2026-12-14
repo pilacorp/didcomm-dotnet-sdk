@@ -37,6 +37,26 @@ public class DidV1Tests
         AssertTx(GoVectors.V1PartAddr, Registry().GenerateSetAttributeTx(Key, "0x1234zz99", "people"));
     }
 
+    // Go signs whatever the chain id (go-ethereum's EIP155Signer): 0 gives a plain v of 27 or 28, a negative id hashes the
+    // nothing that rlp wrote before it failed, and a v that comes out negative fails to serialise. Hashes printed by Go.
+    [Theory]
+    [InlineData(1, "0x96e6cf70c78bf3b91ccda6bf4c407a899c968e138473dc633b7ea58ca7a46eac")]
+    [InlineData(0, "0xc6195231af6a53e7bb0ac6f8dc1b34fef88a74247fcc0283d70e726a5b0c6b3e")]
+    [InlineData(-1, "0xa22f56420b3b405bee46274bd9c12fcd4ab634689ffff5bbe6272c897f760189")]
+    [InlineData(-5, "0x6161d59703680b71de664a229377d0f9d597e25e22fd9cbdc6a95be1e2ec9f86")]
+    [InlineData(-17, "0xae6326385e2ed4c13df01c3301d5b801bd330cffc36f5391252a8fe9a0c23229")]
+    [InlineData(long.MaxValue, "0x9ec05792cda4b3ff63cfbaf9ca5b3a9e4e3cb0bc6b8747a929c929877c7e7296")]
+    [InlineData(-18, null)]
+    [InlineData(long.MinValue, null)]
+    public void AnyChainIdIsSignedLikeGo(long chainId, string? txHash)
+    {
+        var registry = new EthereumDidRegistry("", DidV1Config.DefaultDidAddress, chainId);
+        Func<SignedTransaction> sign = () => registry.GenerateSetAttributeTx("0x" + new string('1', 64), "0x" + new string('2', 40), "people");
+        if (txHash != null) Assert.Equal(txHash, sign().TxHash);
+        else Assert.Equal("failed to serialize transaction: rlp: cannot encode negative big.Int",
+            Assert.Throws<InvalidOperationException>(() => sign()).Message);
+    }
+
     [Fact]
     public void RegenerateStringifiesTheTypeLikeGo()
     {
@@ -103,7 +123,8 @@ public class DidV1Tests
         Assert.Equal((d.Rpc, 5L, d.DidAddress, "did:x"), (partial.Rpc, partial.ChainId, partial.DidAddress, partial.Method));
         // Handed to the generator as is: nothing is filled in.
         Assert.Throws<InvalidOperationException>(() => new DidV1Generator(new DidV1Config { ChainId = 1 }).GenerateDid("people"));
-        Assert.Throws<InvalidOperationException>(() => new DidV1Generator(new DidV1Config { DidAddress = d.DidAddress }).GenerateDid("people"));
+        // An unset chain id is no refusal: Go signs for chain 0 (AnyChainIdIsSignedLikeGo).
+        Assert.NotEmpty(new DidV1Generator(new DidV1Config { DidAddress = d.DidAddress }).GenerateDid("people").Transaction.TxHex);
     }
 
     [Fact]

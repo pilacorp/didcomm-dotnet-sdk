@@ -1,6 +1,8 @@
 using System.Numerics;
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using Newtonsoft.Json;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.DidV2;
 using Pila.CredentialSdk.DidComm.Credential.VcContract;
 
@@ -222,4 +224,36 @@ public sealed record Receipt
     [JsonProperty("hash_scheme")] public string HashScheme { get; init; } = "";
 
     public bool ShouldSerializeTxHash() => !string.IsNullOrEmpty(TxHash);
+
+    private static readonly GoShape Shape = GoShape.Struct(
+        ("issuer_did", GoShape.String), ("external_tree_id", GoShape.String), ("vc_hash", GoShape.String),
+        ("leaf_index", GoShape.Int), ("leaf_count", GoShape.Int), ("root", GoShape.String),
+        ("proof", GoShape.List(GoShape.String)), ("tx_hash", GoShape.String), ("hash_scheme", GoShape.String));
+
+    /// <summary>
+    /// A receipt as Go's <c>json.Unmarshal</c> reads it: member names in any case, the last of a repeated member wins,
+    /// null leaves a field as it was, unknown members are skipped, and "5", 5.0 or 1e2 for a count is refused (Newtonsoft
+    /// coerces those). Throws <see cref="JsonException"/> where Go fails. A count or index beyond Int32 is also refused:
+    /// Go's int is 64 bits, this one 32.
+    /// </summary>
+    public static Receipt FromJson(string json)
+    {
+        var node = Shape.Decode(json) as JsonObject;
+        string Text(string name) => (string?)node?[name] ?? "";
+        int Number(string name) => (node?[name]?.GetValue<long>() ?? 0) is var n && n is >= int.MinValue and <= int.MaxValue
+            ? (int)n
+            : throw new System.Text.Json.JsonException($"{name} does not fit an int");
+        return new Receipt
+        {
+            IssuerDid = Text("issuer_did"),
+            ExternalTreeId = Text("external_tree_id"),
+            VcHash = Text("vc_hash"),
+            LeafIndex = Number("leaf_index"),
+            LeafCount = Number("leaf_count"),
+            Root = Text("root"),
+            Proof = node?["proof"] is JsonArray proof ? proof.Select(p => (string?)p ?? "").ToList() : [],
+            TxHash = Text("tx_hash"),
+            HashScheme = Text("hash_scheme"),
+        };
+    }
 }

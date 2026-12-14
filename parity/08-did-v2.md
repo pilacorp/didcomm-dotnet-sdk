@@ -19,7 +19,7 @@ D2-A18 | ✅ same | IDidSigner, DefaultDidSigner; GeneratorTests
 D2-A19 | ✅ same | Issuer, IssueDidPayload, IssuerSignature; GeneratorTests.CapabilityPayloadAndItsRefusals
 D2-A20 | ✅ same | RpcTests, RpcTransportTests (http, ws, IPC; ws/IPC end at the 100 s HttpClient deadline; a scheme-less host:port is refused as url.Parse refuses it; eth_call data takes 0X and "" as hexutil.Bytes does)
 D2-A21 | ✅ same | CreateDidTx, SetDocumentHashTx, SetDocumentHashByIssuerTx; GeneratorTests
-D2-A22 | ✅ same | GetCapabilityEpoch, GetNonce, DidRegistry.HasRole/SubtreeWriterRole; RpcTests (no CancellationToken: HttpClient 100s timeout)
+D2-A22 | ✅ same | GetCapabilityEpoch, GetNonce, DidRegistry.HasRole/SubtreeWriterRole; RpcTests; per-call CancellationToken overloads on EthRpcClient, IChainClient (default interface methods), DidRegistryContract, DidRegistry.HasRole, SubDidVerifier.VerifySubDid and, for the generator, DidOptions.WithCancellationToken (RpcCancellationTests); without a token a call ends at the 100 s HttpClient default. A JSON null result is an error as in Go's ethclient (RpcCancellationTests.ANullResultIsAnErrorAndNotEmptyData)
 D2-A23 | ✅ same | DidRegistry.DecodeWriterAnchors; SubDidRuleTests.WriterAnchorDecodeRefusals, RpcTests.ReceiptIsDecodedFromJson
 D2-A24 | ✅ same | SubDidGenerate.GenerateSubDid (extra VMs are the params argument)
 D2-A25 | ✅ same | SubDidKey.DeriveSubDidKey; KeyTests

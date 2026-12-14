@@ -25,6 +25,8 @@ public sealed class DidConfig
     public bool SyncNonce { get; set; }
     public List<VerificationMethodSpec> ExtraVms { get; set; } = [];
     public bool EnableP256Vm { get; set; }
+    /// <summary>Ends the epoch and nonce reads of a call (Go's ctx); none by default, so they end at the 100 s deadline.</summary>
+    public CancellationToken CancellationToken { get; set; }
 }
 
 public delegate void DidOption(DidConfig cfg);
@@ -43,6 +45,8 @@ public static class DidOptions
     public static DidOption WithNonce(ulong nonce) => c => c.Nonce = nonce;
     public static DidOption WithCapId(string capId) => c => c.CapId = capId;
     public static DidOption WithP256VerificationMethod() => c => c.EnableP256Vm = true;
+    /// <summary>Lets the caller end the node reads (sync epoch, sync nonce) of this call, as Go's ctx does.</summary>
+    public static DidOption WithCancellationToken(CancellationToken ct) => c => c.CancellationToken = ct;
     /// <summary>Publishes extra verification methods after #key-1; repeated calls append.</summary>
     public static DidOption WithVerificationMethods(params VerificationMethodSpec[] specs) => c => c.ExtraVms.AddRange(specs);
 
@@ -62,5 +66,6 @@ public static class DidOptions
         c.SyncNonce = config.SyncNonce;
         c.ExtraVms = [.. config.ExtraVms];
         c.EnableP256Vm = config.EnableP256Vm;
+        c.CancellationToken = config.CancellationToken;
     };
 }

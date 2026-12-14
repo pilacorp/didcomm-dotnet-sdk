@@ -75,7 +75,7 @@ public sealed class DidGenerator
     public IssuerSignature GenerateIssuerSignature(byte didType, string didAddr, string issuerAddr, params DidOption[] options)
     {
         var cfg = Resolve(options);
-        if (cfg.SyncEpoch) cfg.Epoch = _contract.GetCapabilityEpoch(issuerAddr);
+        if (cfg.SyncEpoch) cfg.Epoch = _contract.GetCapabilityEpoch(issuerAddr, cfg.CancellationToken);
         return Issuer.GenerateIssueDidSignature(new IssueDidPayload
         {
             ContractAddress = _base.DidSmcAddr,
@@ -91,7 +91,7 @@ public sealed class DidGenerator
         IssuerSignature issuerSig, params DidOption[] options)
     {
         var cfg = Resolve(options);
-        if (cfg.SyncNonce) cfg.Nonce = _contract.GetNonce(Hex.ToAddress(didAddr));
+        if (cfg.SyncNonce) cfg.Nonce = _contract.GetNonce(Hex.ToAddress(didAddr), cfg.CancellationToken);
         return _contract.CreateDidTx(new CreateDidRequest
         {
             IssuerAddress = issuerAddr,
@@ -110,7 +110,7 @@ public sealed class DidGenerator
         var cfg = Resolve(options);
         if (cfg.DidSigner == null) throw new InvalidOperationException("did signer is required");
         if (issuerSig == null) throw new InvalidOperationException("issuer signature is required");
-        if (cfg.SyncNonce) cfg.Nonce = _contract.GetNonce(Hex.ToAddress(didAddr));
+        if (cfg.SyncNonce) cfg.Nonce = _contract.GetNonce(Hex.ToAddress(didAddr), cfg.CancellationToken);
         return _contract.SetDocumentHashTx(new SetDocumentHashRequest
         {
             DidAddress = didAddr,
@@ -126,7 +126,7 @@ public sealed class DidGenerator
     {
         var cfg = Resolve(options);
         if (cfg.IssuerSigner == null) throw new InvalidOperationException("issuer signer is required");
-        if (cfg.SyncNonce) cfg.Nonce = _contract.GetNonce(Hex.ToAddress(cfg.IssuerSigner.GetAddress()));
+        if (cfg.SyncNonce) cfg.Nonce = _contract.GetNonce(Hex.ToAddress(cfg.IssuerSigner.GetAddress()), cfg.CancellationToken);
         return _contract.SetDocumentHashByIssuerTx(
             new SetDocumentHashByIssuerRequest { DidAddress = didAddr, DocHash = docHash, Nonce = cfg.Nonce }, cfg.IssuerSigner);
     }
@@ -147,7 +147,8 @@ public sealed class DidGenerator
             SyncEpoch = _base.SyncEpoch,
             SyncNonce = _base.SyncNonce,
             ExtraVms = [.. _base.ExtraVms],
-            EnableP256Vm = _base.EnableP256Vm
+            EnableP256Vm = _base.EnableP256Vm,
+            CancellationToken = _base.CancellationToken
         };
         foreach (var opt in options) opt(cfg);
         if (string.IsNullOrEmpty(cfg.CapId)) cfg.CapId = Issuer.GenerateCapId();

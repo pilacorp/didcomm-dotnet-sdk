@@ -162,6 +162,18 @@ public class VerifierTests
         Assert.Throws<ChainUnavailableException>(() => Verifier(("did", role)).VerifySubDid(Active("did", "did")));
     }
 
+    // As Go's ctx: a read the caller's token ended is a ChainUnavailable error that carries the cancellation, never a verdict.
+    [Fact]
+    public void ACancelledTokenEndsTheChainReads()
+    {
+        var chain = Proving();
+        var e = Assert.Throws<ChainUnavailableException>(
+            () => Verifier(("did", chain)).VerifySubDid(Active("did", "did"), new CancellationToken(true)));
+        Assert.IsAssignableFrom<OperationCanceledException>(e.InnerException);
+        Assert.Equal(0, chain.Reads);
+        Assert.Equal(SubDidStatus.Active, Verifier(("did", chain)).VerifySubDid(Active("did", "did"), CancellationToken.None).Status);
+    }
+
     [Fact]
     public void CallerErrors()
     {

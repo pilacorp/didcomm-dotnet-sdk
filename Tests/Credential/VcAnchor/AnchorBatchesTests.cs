@@ -178,6 +178,42 @@ public class AnchorBatchesTests
         Assert.False(Verify(receipt with { LeafCount = 3, Proof = ["zz", "zz"] }));
     }
 
+    // Go has no receipt parser: a receipt is read by encoding/json through its tags. Expected values printed by Go's
+    // json.Unmarshal into vcanchor.Receipt.
+    [Fact]
+    public void ReceiptJsonIsReadAsGoReadsIt()
+    {
+        var full = Receipt.FromJson("""{"issuer_did":"d","external_tree_id":"t","vc_hash":"0xab","leaf_index":2,"leaf_count":4,"root":"0xr","proof":["0x1","0x2"],"tx_hash":"0xtx","hash_scheme":"s"}""");
+        Assert.Equal("""{"issuer_did":"d","external_tree_id":"t","vc_hash":"0xab","leaf_index":2,"leaf_count":4,"root":"0xr","proof":["0x1","0x2"],"tx_hash":"0xtx","hash_scheme":"s"}""",
+            JsonConvert.SerializeObject(full));
+        var receipt = Build(4).Receipt(H(3), "0xtx");
+        Assert.Equal(JsonConvert.SerializeObject(receipt), JsonConvert.SerializeObject(Receipt.FromJson(JsonConvert.SerializeObject(receipt))));
+
+        var mixed = Receipt.FromJson("""{"ISSUER_DID":"d","Leaf_Count":4,"Proof":["x"]}"""); // names in any case
+        Assert.Equal(("d", 4, "x"), (mixed.IssuerDid, mixed.LeafCount, mixed.Proof[0]));
+        var nulls = Receipt.FromJson("""{"leaf_count":null,"vc_hash":null,"proof":null,"issuer_did":"keep","issuer_did":null}""");
+        Assert.Equal(("keep", 0, "", 0), (nulls.IssuerDid, nulls.LeafCount, nulls.VcHash, nulls.Proof.Count)); // null leaves it
+        Assert.Equal(2, Receipt.FromJson("""{"leaf_count":1,"leaf_count":2}""").LeafCount); // the last wins
+        Assert.Equal(["b", "c"], Receipt.FromJson("""{"proof":["a"],"proof":["b","c"]}""").Proof);
+        Assert.Equal(["", "a"], Receipt.FromJson("""{"proof":[null,"a"]}""").Proof);
+        Assert.Equal(-3, Receipt.FromJson("""{"leaf_index":-3}""").LeafIndex);
+        Assert.Equal("s", Receipt.FromJson("""{"extra":{"a":1},"hash_scheme":"s"}""").HashScheme); // unknown members skipped
+        Assert.Equal("�x", Receipt.FromJson("""{"vc_hash":"\ud800x"}""").VcHash);
+        Assert.Equal("", Receipt.FromJson("null").HashScheme); // json.Unmarshal of null changes nothing
+
+        // What Go refuses, and Newtonsoft coerces or reads as it likes.
+        foreach (var bad in new[]
+        {
+            """{"leaf_count":"5"}""", """{"leaf_count":5.0}""", """{"leaf_count":1e2}""", """{"leaf_count":true}""",
+            """{"vc_hash":5}""", """{"proof":"x"}""", "[]", "\"x\"", "{} x", "",
+        })
+        {
+            Assert.ThrowsAny<System.Text.Json.JsonException>(() => Receipt.FromJson(bad));
+        }
+        // Go's int has 64 bits and accepts this; Receipt.LeafCount has 32.
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => Receipt.FromJson("""{"leaf_count":2147483648}"""));
+    }
+
     private sealed class MemoryStore : IBatchStore
     {
         public readonly Dictionary<(string, string), StoredBatch> Batches = [];

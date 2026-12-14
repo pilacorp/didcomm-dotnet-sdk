@@ -4,7 +4,7 @@ ID | status | test name or reason
 ---|---|---
 AN-A01 | ✅ same | AnchorBatchesTests.GoRootsAndDigests, GoWireFormat
 AN-A02 | ✅ same | AnchorBatchesTests.GoWireFormat, EveryLeafOfEveryShapeVerifies
-AN-A03 | ✅ same | AnchorBatchesTests.ForgedReceiptsAreRefused. A caller deserialising a receipt with Newtonsoft gets coercions Go refuses ("5" for leaf_count) and a refusal of null that Go reads as 0
+AN-A03 | ✅ same | AnchorBatchesTests.ForgedReceiptsAreRefused. Go has no receipt parser, only json tags; Receipt.FromJson reads a receipt as encoding/json does (ReceiptJsonIsReadAsGoReadsIt; a count beyond Int32 is refused, Go's int has 64 bits). A caller deserialising with Newtonsoft gets coercions Go refuses ("5" for leaf_count) and a refusal of null that Go reads as 0
 AN-A04 | ✅ same | AnchorBatchesTests.ManagerLifecycle, ManagerRefusals (null store refused by the constructor, Go refuses on first use)
 AN-A05 | ✅ same | AnchorBatchesTests.ManagerLifecycle, ManagerRefusals, GoWireFormat
 AN-A06 | ✅ same | AnchorBatchesTests.GoRootsAndDigests; BatchNotFoundException, BatchConflictException

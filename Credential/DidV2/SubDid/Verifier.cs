@@ -106,7 +106,13 @@ public sealed class SubDidVerifier
     /// Active, Revoked or Invalid with a reason. A chain that cannot be read throws, it is never Invalid.
     /// A proof fetched before a revoke still verifies: fetch a fresh one.
     /// </summary>
-    public VerifyResult VerifySubDid(VerifyRequest req)
+    public VerifyResult VerifySubDid(VerifyRequest req) => VerifySubDid(req, default);
+
+    /// <summary>
+    /// As above; <paramref name="ct"/> ends the chain reads (Go's ctx). As in Go, a read it ended is a
+    /// <see cref="ChainUnavailableException"/> whose inner exception is the <see cref="OperationCanceledException"/>.
+    /// </summary>
+    public VerifyResult VerifySubDid(VerifyRequest req, CancellationToken ct)
     {
         var proof = req.Proof ?? throw new InvalidOperationException("subdid: proof is nil");
         try { SubDidDocument.CheckDid(req.SubDid); }
@@ -149,12 +155,12 @@ public sealed class SubDidVerifier
         // Offline first: a wrong path never costs an RPC call.
         if (!Merkle.VerifyProof(leaf, path, entry.Root)) return Invalid(SubDidReasons.ProofMismatch);
 
-        var chainId = Read(req.Chain, chain.Client.ChainId);
+        var chainId = Read(req.Chain, () => chain.Client.ChainId(ct));
         if (chainId != chain.ChainId)
         {
             throw new ChainMismatchException($"chain {req.Chain}: node reports {chainId}, want {chain.ChainId}");
         }
-        var receipt = Read(req.Chain, () => chain.Client.TransactionReceipt(entry.TxHash))
+        var receipt = Read(req.Chain, () => chain.Client.TransactionReceipt(entry.TxHash, ct))
             ?? throw new ChainUnavailableException($"chain {req.Chain}: receipt {entry.TxHash} is empty");
         if (receipt.Status != 1) return Invalid(SubDidReasons.NoAnchor);
 
@@ -162,7 +168,7 @@ public sealed class SubDidVerifier
         if (written == null) return Invalid(SubDidReasons.NoAnchor);
         if (written.Root != entry.Root) return Invalid(SubDidReasons.RootMismatch);
 
-        if (!Read(req.Chain, () => DidRegistry.HasRole(chain.Client, chain.Registry, DidRegistry.SubtreeWriterRole, written.Writer)))
+        if (!Read(req.Chain, () => DidRegistry.HasRole(chain.Client, chain.Registry, DidRegistry.SubtreeWriterRole, written.Writer, ct)))
         {
             return Invalid(SubDidReasons.WriterRevoked);
         }
