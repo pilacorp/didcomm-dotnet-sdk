@@ -658,8 +658,8 @@ public static class CredentialSchemaValidator
         ["time"] = s => IsTime(s),
         ["date-time"] = s => IsTime(s) || IsDate(s) || Rfc3339.TryParse(s, out _),
         ["hostname"] = s => s.Length < 256 && Match(s, @"^([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])(\.([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]{0,61}[a-zA-Z0-9]))*\z"),
-        ["email"] = IsEmail,
-        ["idn-email"] = IsEmail,
+        ["email"] = NetMail.IsAddress,
+        ["idn-email"] = NetMail.IsAddress,
         ["ipv4"] = s => s.Contains('.') && IsIp(s),
         ["ipv6"] = s => s.Contains(':') && IsIp(s),
         ["uri"] = IsUri,
@@ -708,16 +708,8 @@ public static class CredentialSchemaValidator
     private static bool IsTime(string s) =>
         Match(s, @"^([01]?[0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.,][0-9]+)?(Z|[+-]([01][0-9]|2[0-4]):([0-5][0-9]|60))?\z");
 
-    // ponytail: the common RFC 5322 forms net/mail takes (addr, <addr>, name <addr>); comments are refused.
-    private const string Atom = @"[^\x00-\x20\x7f()<>\[\]:;@\\,.""]+";
-    private const string Quoted = @"""([^""\\\r\n]|\\.)*""";
-    private const string Address = "(" + Atom + @"(\." + Atom + ")*|" + Quoted + ")@(" + Atom + @"(\." + Atom + @")*|\[[^\[\]\\]*\])";
-
-    private static bool IsEmail(string s) =>
-        Match(s, @"^[ \t]*(" + Address + @"|((" + Atom + "|" + Quoted + @"|\.)[ \t]*)*<" + Address + @">)[ \t]*\z");
-
     // net.ParseIP: no zone, no brackets, no leading zeros or short forms in dotted IPv4.
-    private static bool IsIp(string s)
+    internal static bool IsIp(string s)
     {
         const string dotted = @"((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])";
         if (!s.Contains(':')) return Match(s, "^" + dotted + @"\z");

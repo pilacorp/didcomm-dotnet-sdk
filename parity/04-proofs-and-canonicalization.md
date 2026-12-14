@@ -305,7 +305,7 @@ dotNetRDF is gone and credentials/v2 is Go's file again. What still differs, all
   sequence gives a derived proof that neither Go nor .NET can verify.
 - Go is not deterministic for interchangeable blank nodes (it can reject its own ecdsa-sd proof); .NET is.
 - Nested remote contexts follow Go's 1024-load limit; a thread whose stack cannot hold them gets ContextOverflowException.
-- credentialSchema: formats follow gojsonschema; email is a subset of net/mail (no comments), a number beyond
+- credentialSchema: formats follow gojsonschema; email is Go net/mail ParseAddress (NetMail.cs; comments, groups and RFC 2047 words included; SchemaEmailGoTests, 1028 strings), a number beyond
   decimal range is refused (JsonSchema.Net reads numbers into System.Decimal). Go's regexps (RE2) are run here
   (Schema/Re2.cs, not .NET regex): a pattern is evaluated against the instance's strings and handed to the
   library as an alternation of the matches. \b and \B are ASCII-only as in Go and stay linear: for a pattern that has
