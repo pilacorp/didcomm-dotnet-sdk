@@ -1,8 +1,10 @@
 # 3. Common support: .NET parity
 
 Deliberate differences outside the listed cases: base64url in JWTs, SD-JWTs and status lists is read as Go reads it
-(Util.RawUrlDecode: non-zero trailing bits and CR/LF are accepted); a JSON document, a JWT payload included, nests up
-to 256 levels where Go allows 10000, and past that is refused as "nesting too deep" (a lone surrogate reads as U+FFFD,
+(Util.RawUrlDecode: non-zero trailing bits and CR/LF are accepted); a JSON-LD document (a JSON credential or presentation, JsonMap, the processor
+operations) nests up to 10000 levels as Go does, on a thread whose stack is sized for it (DeepStack; GoDeepJsonLdTests),
+and one level more is refused as Go refuses it; any other JSON (a JWT or SD-JWT payload, a DID document, a status list, a
+schema) nests up to 256 levels where Go allows 10000, and past that is refused as "nesting too deep" (a lone surrogate reads as U+FFFD,
 as Go); an iat too large for a Go time (which Go reads as before any revocation) is rejected; signing refuses a
 keyCompromise method that has no "revoked" time. Network fetches default to Go's behaviour: the HTTP resolver and the
 status client use allowPrivateHosts = true (any host, loopback and private ones included), follow redirects as Go's
@@ -37,7 +39,7 @@ CM-A22 | ✅ same | Multikey (+ Util.Multibase); KeyAndVmParityTests.Multikeys_M
 CM-A23 | ✅ same | StatusListClient; Verify34Tests (MaxResponseBytes, MaxListBytes, RequireData; no size cap by default, as Go); verify34: compared with Go
 CM-A24 | ✅ same | StatusListCredential* models; StatusGzipProofParityTests.StatusList_Fetch; verify34: compared with Go
 CM-A25 | ✅ same | Dto.Proof.FromMap/ToMap/Domains; StatusGzipProofParityTests.Proof_*; audit: compared with Go
-CM-A26 | ✅ same | Compression.Gzip: compressed bytes are Go 1.26 compress/gzip's (a port of compress/flate, GoFlateTests.Compression_IsByteForByteGo: 250 inputs, levels 2-9, up to 17 MB); the reader walks members as Go (GoFlateTests.GzipReader_DecidesAsGo: 3382 flips, cuts and suffixes), so bytes after the last member and reserved header flags decide as in Go; both directions with Go; verify34: compared with Go
+CM-A26 | ✅ same | Compression.Gzip: compressed bytes are Go 1.26 compress/gzip's (a port of compress/flate, GoFlateTests.Compression_IsByteForByteGo: 250 inputs, levels 2-9, up to 17 MB); the reader walks members as Go (GoFlateTests.GzipReader_DecidesAsGo: 3382 flips, cuts and suffixes; GzipReader_IgnoresReservedFlagBits: FLG bits 0 and 5-7 are ignored, all 256 flag values compared with Go main), so bytes after the last member and reserved header flags decide as in Go; both directions with Go; verify34: compared with Go
 CM-A27 | ✅ same | Util.TimeWrapper; Verify34Tests.TimeWrapper_* (deprecated aliases not ported); verify34: compared with Go
 CM-A28 | ✅ same | Util.SerializeTypes/SerializeContexts/MapSlice, Dto.Proof.SerializeProofs; verify34: compared with Go
 CM-A29 | ✅ same | GoJsonMapTests.CustomFieldHelpers_BehaveAsGo, ObjectHelpers_BehaveAsGo (expectations from Go v1.14.1); Util class; verify34: compared with Go
@@ -152,7 +154,7 @@ CM-108 | ✅ same | SignerProviderTests.Rsa_SignsThePreHashedDigest; Go verified
 CM-109 | ✅ same | SignerProviderTests.Rsa_DefaultAndErrors; verify34: compared with Go
 CM-110 | ✅ same | SignerProviderTests.Rsa_DefaultAndErrors; verify34: compared with Go
 CM-111 | ✅ same | SignerProviderTests.Default_RefusesAShortDigest_AndDeclaresNoAlgorithm, P256_*; verify34: compared with Go
-CM-112 | ✅ same | HttpResolver_PathAndBody, Verify34Tests.DidResolver_FetchesAsGosHttpClient: redirects, gzip, no size cap, base + "/" as written, userinfo as Basic authorization (StrictTransportTests for the opt-in guard). Private hosts are reachable by default, as Go; .NET collapses a DID that is "." or ".."; verify34: compared with Go
+CM-112 | ✅ same | HttpResolver_PathAndBody, Verify34Tests.DidResolver_FetchesAsGosHttpClient: redirects, gzip, no size cap, base + "/" as written, userinfo as Basic authorization (StrictTransportTests for the opt-in guard). Private hosts are reachable by default, as Go; a DID that is "." or ".." is requested as written, not collapsed into the base path (HttpResolver_DotSegmentDidIsRequestedAsWritten, compared with Go main); verify34: compared with Go
 CM-113 | ✅ same | KeyAndVmParityTests.HttpResolver_Rejects, HttpResolver_PathAndBody; verify34: compared with Go
 CM-114 | ✅ same | KeyAndVmParityTests.HttpResolver_ClientOverride_AndNullMembers; verify34: compared with Go
 CM-115 | ✅ same | KeyAndVmParityTests.StaticResolver; audit: compared with Go

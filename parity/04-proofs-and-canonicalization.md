@@ -297,8 +297,11 @@ dotNetRDF is gone and credentials/v2 is Go's file again. What still differs, all
   error text instead of the value, so it protects nothing; upstream bug). The lenient form (Hash(), legacy proofs)
   writes json-gold's literal "JSON Canonicalization error ..." as Go does, so Go's anchored digests reproduce
   (JsonLiteralGoTests, 90 values compared with Go main).
-- A @base that is not `scheme://authority...` in URL-safe ASCII is refused. Compaction leaves IRIs absolute
-  where Go makes them relative to @base (same statements).
+- Every @base resolves as in Go: Iri.cs and GoUrl.cs port json-gold's Resolve and RemoveBase over Go 1.26's net/url
+  (Parse, ResolveReference, String), so a `urn:`, a non-ASCII or a malformed base gives Go's IRIs, and compaction makes
+  IRIs relative to @base (GoBaseTests: 1300 IRI inputs and 260 documents compared with Go main, 250000 more
+  in the fuzzing). Where Go panics on a nil URL there is an error. A host with several colons is read as a Go module
+  below 1.26 does (GODEBUG urlstrictcolons=0), as the Go SDK's own go.mod does.
 - A number of 2^63 gives xsd:double, as Go on amd64 (Go on arm64 gives xsd:integer). -0.0 typed xsd:double
   loses its sign in the strict path.
 - ecdsa-sd-2023 keeps json-gold's N-Quads unescape bug for byte parity: a literal containing a backslash escape

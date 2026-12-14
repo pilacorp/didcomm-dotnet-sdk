@@ -35,8 +35,16 @@ public static class SdJsonLd
     internal static void RequireJsonStrings(JToken? token, string name)
     {
         if (token == null) return;
-        foreach (var t in token is JContainer c ? c.Descendants() : [token])
+        // Descendants() nests an iterator for each level; a document 10000 levels deep would end the process.
+        var pending = new Stack<JToken>();
+        pending.Push(token);
+        while (pending.TryPop(out var t))
         {
+            if (t is JContainer c)
+            {
+                foreach (var child in c.Children()) pending.Push(child);
+                continue;
+            }
             if (t is JValue { Type: JTokenType.Date or JTokenType.Bytes or JTokenType.Guid or JTokenType.Uri or JTokenType.TimeSpan } v)
             {
                 throw new ArgumentException(
@@ -100,7 +108,7 @@ public static class SdJsonLd
     public static JToken ParseJson(string json)
     {
         using var reader = new JsonTextReader(new StringReader(json))
-            { DateParseHandling = DateParseHandling.None, MaxDepth = Util.GoShape.Deep.MaxDepth };
+            { DateParseHandling = DateParseHandling.None, MaxDepth = Util.GoShape.DeepJsonLd.MaxDepth };
         return JToken.ReadFrom(reader);
     }
 

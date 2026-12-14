@@ -1,4 +1,5 @@
 using System.Text;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 using JsonMapType = Pila.CredentialSdk.DidComm.Credential.Common.JsonMap.JsonMap;
@@ -43,6 +44,15 @@ public class PresentationContents
     public DateTime ValidFrom { get; set; }
 
     public DateTime ValidUntil { get; set; }
+
+    /// <summary>
+    /// <see cref="ValidFrom"/> with an offset of its own, as Go's time.Time in any zone: written as RFC 3339 with that
+    /// offset. When set, it is used and <see cref="ValidFrom"/> is not; the instant 0001-01-01T00:00:00Z means none.
+    /// </summary>
+    public DateTimeOffset? ValidFromAt { get; set; }
+
+    /// <summary>As <see cref="ValidFromAt"/>, for <see cref="ValidUntil"/>.</summary>
+    public DateTimeOffset? ValidUntilAt { get; set; }
 
     /// <summary>Embedded credentials (already-signed ICredential instances).</summary>
     public List<ICredential> VerifiableCredentials { get; set; } = new();
@@ -204,7 +214,7 @@ public static class Presentation
             throw new ArgumentException("presentation is empty");
         }
 
-        if (CredentialHelper.TryParseObject(rawPresentation) != null)
+        if (CredentialHelper.TryParseObject(rawPresentation, GoShape.JsonLdMaxDepth) != null)
         {
             return JsonPresentation.ParseJsonPresentation(rawPresentation, opts);
         }

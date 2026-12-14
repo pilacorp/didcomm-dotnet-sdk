@@ -1,4 +1,5 @@
 using System.Text;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Pila.CredentialSdk.DidComm.Credential.Common.CredentialStatus;
@@ -74,6 +75,15 @@ public class CredentialContents
     /// End of the validity window, written like <see cref="ValidFrom"/>.
     /// </summary>
     public DateTime ValidUntil { get; set; }
+
+    /// <summary>
+    /// <see cref="ValidFrom"/> with an offset of its own, as Go's time.Time in any zone: written as RFC 3339 with that
+    /// offset. When set, it is used and <see cref="ValidFrom"/> is not; the instant 0001-01-01T00:00:00Z means none.
+    /// </summary>
+    public DateTimeOffset? ValidFromAt { get; set; }
+
+    /// <summary>As <see cref="ValidFromAt"/>, for <see cref="ValidUntil"/>.</summary>
+    public DateTimeOffset? ValidUntilAt { get; set; }
 
     /// <summary>
     /// Credential status entries
@@ -410,7 +420,7 @@ public static class Credential
             throw new ArgumentException("JSON string is empty");
         }
 
-        if (CredentialHelper.TryParseObject(rawCredential) is { } document)
+        if (CredentialHelper.TryParseObject(rawCredential, GoShape.JsonLdMaxDepth) is { } document)
         {
             // VCDM 2.0 §4.13 pairs the data: URI with the type; unwrapping on the id alone would let any JSON be
             // read as whatever its id points at.

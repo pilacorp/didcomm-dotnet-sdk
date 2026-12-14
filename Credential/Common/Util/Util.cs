@@ -153,13 +153,16 @@ public static class Util
     /// </summary>
     public static Dictionary<string, object>? ToMap(object v)
     {
-        var json = v switch
+        return DeepStack.For(v, () =>
         {
-            byte[] bytes => bytes,
-            string str => System.Text.Encoding.UTF8.GetBytes(str),
-            _ => JsonSerializer.SerializeToUtf8Bytes(v, GoShape.Deep),
-        };
-        return JsonSerializer.Deserialize<Dictionary<string, object>>(json, GoShape.Deep);
+            var json = v switch
+            {
+                byte[] bytes => bytes,
+                string str => System.Text.Encoding.UTF8.GetBytes(str),
+                _ => JsonSerializer.SerializeToUtf8Bytes(v, GoShape.DeepJsonLd),
+            };
+            return JsonSerializer.Deserialize<Dictionary<string, object>>(json, GoShape.DeepJsonLd);
+        });
     }
 
     /// <summary>The map of <paramref name="v"/> plus every custom field whose name it does not already have.</summary>
@@ -211,11 +214,14 @@ public static class Util
     /// Copies the map and every nested object map and object list; other values keep their type and are shared.
     /// </summary>
     public static Dictionary<string, object> DeepCopyMap(Dictionary<string, object> source) =>
+        DeepStack.For(source, () => CopyMap(source));
+
+    private static Dictionary<string, object> CopyMap(Dictionary<string, object> source) =>
         source.ToDictionary(kv => kv.Key, kv => DeepCopyValue(kv.Value));
 
     private static object DeepCopyValue(object value) => value switch
     {
-        Dictionary<string, object> map => DeepCopyMap(map),
+        Dictionary<string, object> map => CopyMap(map),
         List<object> list => list.Select(DeepCopyValue).ToList(),
         object[] array when array.GetType() == typeof(object[]) => array.Select(DeepCopyValue).ToArray(),
         _ => value,
@@ -227,13 +233,15 @@ public static class Util
     /// </summary>
     internal static byte[] GoMarshal(object? value) => CredentialHelper.GoJson(Plain(value));
 
-    private static object? Plain(object? value) => value switch
+    private static object? Plain(object? value) => DeepStack.For(value, () => PlainCore(value));
+
+    private static object? PlainCore(object? value) => value switch
     {
         JsonElement e => e.ValueKind switch
         {
             JsonValueKind.Object => e.EnumerateObject().GroupBy(p => p.Name)
-                .ToDictionary(g => g.Key, g => Plain(g.Last().Value)),
-            JsonValueKind.Array => e.EnumerateArray().Select(x => Plain(x)).ToList(),
+                .ToDictionary(g => g.Key, g => PlainCore(g.Last().Value)),
+            JsonValueKind.Array => e.EnumerateArray().Select(x => PlainCore(x)).ToList(),
             JsonValueKind.String => e.GetString(),
             JsonValueKind.Number => e.GetDouble(),
             JsonValueKind.True => true,
@@ -242,9 +250,9 @@ public static class Util
         },
         null or string or byte[] or bool or sbyte or byte or short or ushort or int or uint or long or ulong
             or float or double or decimal => value,
-        System.Collections.IDictionary map => map.Keys.Cast<string>().ToDictionary(k => k, k => Plain(map[k])),
-        System.Collections.IList list => list.Cast<object?>().Select(Plain).ToList(),
-        _ => Plain(JsonSerializer.SerializeToElement(value, GoShape.Deep)),
+        System.Collections.IDictionary map => map.Keys.Cast<string>().ToDictionary(k => k, k => PlainCore(map[k])),
+        System.Collections.IList list => list.Cast<object?>().Select(PlainCore).ToList(),
+        _ => PlainCore(JsonSerializer.SerializeToElement(value, GoShape.DeepJsonLd)),
     };
 
     /// <summary>

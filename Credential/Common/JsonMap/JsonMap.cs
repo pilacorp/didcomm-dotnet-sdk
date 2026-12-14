@@ -39,9 +39,9 @@ public partial class JsonMap : Dictionary<string, object>
 
     public Dictionary<string, object> ToMap()
     {
-        var json = JsonSerializer.Serialize(this, GoShape.Deep);
-        return JsonSerializer.Deserialize<Dictionary<string, object>>(json, GoShape.Deep)
-            ?? throw new InvalidOperationException("Failed to unmarshal JSONMap");
+        return DeepStack.For(this, () => JsonSerializer.Deserialize<Dictionary<string, object>>(
+                JsonSerializer.Serialize(this, GoShape.DeepJsonLd), GoShape.DeepJsonLd)
+            ?? throw new InvalidOperationException("Failed to unmarshal JSONMap"));
     }
 
     // ------------------------------------------------------------------------------- ecdsa-rdfc-2019 signing
@@ -417,11 +417,11 @@ public partial class JsonMap : Dictionary<string, object>
     private Dictionary<string, object?> Nullable() => this.ToDictionary(kv => kv.Key, kv => (object?)kv.Value);
 
     private static JsonElement ToElement(object value) =>
-        value is JsonElement e ? e : JsonSerializer.SerializeToElement(value, GoShape.Deep);
+        value is JsonElement e ? e : DeepStack.For(value, () => JsonSerializer.SerializeToElement(value, GoShape.DeepJsonLd));
 
     // Dates stay strings (Newtonsoft's default would rewrite them).
     private static JObject ToJObject(Dictionary<string, object> map) =>
-        (JObject)SdJsonLd.ParseJson(JsonSerializer.Serialize(map, GoShape.Deep));
+        DeepStack.For(map, () => (JObject)SdJsonLd.ParseJson(JsonSerializer.Serialize(map, GoShape.DeepJsonLd)));
 
     private JObject BodyJObject()
     {

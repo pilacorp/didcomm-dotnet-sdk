@@ -34,8 +34,9 @@ public static class Canonicalizer
 
         // Go processor.Canonicalize: SafeMode (an undefined term fails instead of going unsigned), a dropped
         // @type/@id is refused, json-gold number literals, and an empty dataset is refused.
-        var json = JsonSerializer.Serialize(CredentialHelper.StandardizeToJsonLd(documentWithoutProof), GoShape.Deep);
-        return SdJsonLd.Canonicalize(SdJsonLd.ParseJson(json));
+        var standardized = CredentialHelper.StandardizeToJsonLd(documentWithoutProof);
+        return SdJsonLd.Canonicalize(SdJsonLd.ParseJson(
+            DeepStack.For(standardized, () => JsonSerializer.Serialize(standardized, GoShape.DeepJsonLd))));
     }
 
     /// <summary>
@@ -48,8 +49,9 @@ public static class Canonicalizer
     public static byte[] CanonicalizeDocument(Dictionary<string, object?> document, bool lossless = false)
     {
         ArgumentNullException.ThrowIfNull(document);
-        var json = JsonSerializer.Serialize(CredentialHelper.StandardizeToJsonLd(document, legacyStringScalars: true), GoShape.Deep);
-        var parsed = SdJsonLd.ParseJson(json);
+        var standardized = CredentialHelper.StandardizeToJsonLd(document, legacyStringScalars: true);
+        var parsed = SdJsonLd.ParseJson(
+            DeepStack.For(standardized, () => JsonSerializer.Serialize(standardized, GoShape.DeepJsonLd)));
         return ContextBudget.Guard("failed to normalize document", () =>
         {
             var expanded = JsonLdExpander.Expand(parsed, ContextBudget.NewContext(parsed, safeMode: lossless));

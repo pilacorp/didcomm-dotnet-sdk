@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using Pila.CredentialSdk.DidComm.Credential.Vc;
 using JsonMapType = Pila.CredentialSdk.DidComm.Credential.Common.JsonMap.JsonMap;
@@ -30,7 +31,7 @@ public class JsonPresentation : IPresentation
         {
             throw new ArgumentException("JSON string is empty");
         }
-        var members = CredentialHelper.TryParseObject(rawJson) ?? throw new ArgumentException("invalid JSON format");
+        var members = CredentialHelper.TryParseObject(rawJson, GoShape.JsonLdMaxDepth) ?? throw new ArgumentException("invalid JSON format");
 
         var presentation = new JsonPresentation(PresentationHelper.ToData(members));
         presentation.ExecuteOptions(Presentation.GetOptions(opts));

@@ -13,8 +13,9 @@ internal sealed class GoShape
 {
     private enum Kind { String, Int, Time, Any, Map, Pointer, Struct, List }
 
-    // ponytail: documents nest at most this deep (Go: 10000). The JSON-LD walk overflows a thread-pool stack somewhere
-    // past 500 levels, which would end the process.
+    // ponytail: JSON other than a JSON-LD document (JsonLdMaxDepth) nests at most this deep (Go: 10000). What walks
+    // it is not run on a stack sized for the depth, and a walk past some hundred levels fills a thread-pool stack,
+    // which ends the process.
     public const int MaxDepth = 256;
 
     /// <summary>
@@ -22,6 +23,15 @@ internal sealed class GoShape
     /// what wraps a document.
     /// </summary>
     public static readonly JsonSerializerOptions Deep = new() { MaxDepth = MaxDepth + 8 };
+
+    /// <summary>
+    /// A JSON-LD document (a JSON credential or presentation) nests as deep as Go reads one. What walks such a document
+    /// runs on a stack sized for it (<see cref="DeepStack"/>).
+    /// </summary>
+    public const int JsonLdMaxDepth = 10000;
+
+    /// <summary><see cref="Deep"/> for a JSON-LD document: <see cref="JsonLdMaxDepth"/> levels and the same few for a wrapper.</summary>
+    public static readonly JsonSerializerOptions DeepJsonLd = new() { MaxDepth = JsonLdMaxDepth + 8 };
 
     private readonly Kind _kind;
     private readonly GoShape? _of;
@@ -58,7 +68,8 @@ internal sealed class GoShape
     /// Like <see cref="Parse(string, int)"/> for a document that is then walked recursively: at most
     /// <see cref="MaxDepth"/> levels; invalid UTF-8 reads as U+FFFD.
     /// </summary>
-    public static JsonDocument ParseDocument(ReadOnlySpan<byte> utf8) => Parse(Encoding.UTF8.GetString(utf8), MaxDepth);
+    public static JsonDocument ParseDocument(ReadOnlySpan<byte> utf8, int maxDepth = MaxDepth) =>
+        Parse(Encoding.UTF8.GetString(utf8), maxDepth);
 
     /// <summary>
     /// encoding/json's member-name match for a field with an ASCII name: ASCII letters in any case, and also U+017F

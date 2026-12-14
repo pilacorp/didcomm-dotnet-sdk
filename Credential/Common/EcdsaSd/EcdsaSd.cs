@@ -51,7 +51,10 @@ public static class EcdsaSd
     /// P-256 private key (raw 32-byte scalar hex). Uses fresh randomness. Every mandatory pointer must be ""
     /// or start with "/", and must match document.
     /// </summary>
-    public static string CreateBaseProof(JObject document, JObject proofConfig, string[] mandatoryPointers, string issuerPrivHex)
+    public static string CreateBaseProof(JObject document, JObject proofConfig, string[] mandatoryPointers, string issuerPrivHex) =>
+        DeepStack.For(document, () => CreateBaseProofWithKey(document, proofConfig, mandatoryPointers, issuerPrivHex));
+
+    private static string CreateBaseProofWithKey(JObject document, JObject proofConfig, string[] mandatoryPointers, string issuerPrivHex)
     {
         SdJsonLd.RequireJsonStrings(document, nameof(document));
         SdJsonLd.RequireJsonStrings(proofConfig, nameof(proofConfig));
@@ -64,7 +67,11 @@ public static class EcdsaSd
     /// output is stored as returned. When <paramref name="issuerPub"/> is given the base signature is checked.
     /// </summary>
     public static string CreateBaseProof(JObject document, JObject proofConfig, string[] mandatoryPointers,
-        Func<byte[], byte[]> issuerSign, ECPublicKeyParameters? issuerPub = null)
+        Func<byte[], byte[]> issuerSign, ECPublicKeyParameters? issuerPub = null) =>
+        DeepStack.For(document, () => CreateBaseProofWithSigner(document, proofConfig, mandatoryPointers, issuerSign, issuerPub));
+
+    private static string CreateBaseProofWithSigner(JObject document, JObject proofConfig, string[] mandatoryPointers,
+        Func<byte[], byte[]> issuerSign, ECPublicKeyParameters? issuerPub)
     {
         SdJsonLd.RequireJsonStrings(document, nameof(document));
         SdJsonLd.RequireJsonStrings(proofConfig, nameof(proofConfig));
@@ -100,6 +107,10 @@ public static class EcdsaSd
     /// issuance uses <see cref="CreateBaseProof"/>.
     /// </summary>
     public static string CreateBaseProofDeterministic(JObject document, JObject proofConfig, string[] mandatoryPointers,
+        byte[] hmacKey, string ephemeralPrivHex, string issuerPrivHex) =>
+        DeepStack.For(document, () => CreateBaseProofDeterministicCore(document, proofConfig, mandatoryPointers, hmacKey, ephemeralPrivHex, issuerPrivHex));
+
+    private static string CreateBaseProofDeterministicCore(JObject document, JObject proofConfig, string[] mandatoryPointers,
         byte[] hmacKey, string ephemeralPrivHex, string issuerPrivHex)
     {
         SdJsonLd.RequireJsonStrings(document, nameof(document));
@@ -119,7 +130,10 @@ public static class EcdsaSd
     /// be "" or start with "/", and must match document; the mandatory pointers stored in the base proof are
     /// read as they were issued.
     /// </summary>
-    public static (JObject RevealDoc, string ProofValue) DeriveProof(JObject document, string baseProofValue, string[] selectivePointers)
+    public static (JObject RevealDoc, string ProofValue) DeriveProof(JObject document, string baseProofValue, string[] selectivePointers) =>
+        DeepStack.For(document, () => DeriveProofCore(document, baseProofValue, selectivePointers));
+
+    private static (JObject RevealDoc, string ProofValue) DeriveProofCore(JObject document, string baseProofValue, string[] selectivePointers)
     {
         SdJsonLd.RequireJsonStrings(document, nameof(document));
         CheckPointers(document, selectivePointers);
@@ -134,7 +148,14 @@ public static class EcdsaSd
     /// document, or derived proof (0xd95d01) over a revealed document. Throws on
     /// failure.
     /// </summary>
-    public static void VerifyProof(JObject document, JObject proofConfig, string proofValue, ECPublicKeyParameters issuerPub)
+    public static void VerifyProof(JObject document, JObject proofConfig, string proofValue, ECPublicKeyParameters issuerPub) =>
+        DeepStack.For(document, () =>
+        {
+            VerifyProofCore(document, proofConfig, proofValue, issuerPub);
+            return true;
+        });
+
+    private static void VerifyProofCore(JObject document, JObject proofConfig, string proofValue, ECPublicKeyParameters issuerPub)
     {
         SdJsonLd.RequireJsonStrings(document, nameof(document));
         SdJsonLd.RequireJsonStrings(proofConfig, nameof(proofConfig));

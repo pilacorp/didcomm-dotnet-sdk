@@ -54,7 +54,7 @@ public partial class JsonMap
             throw new InvalidOperationException("credential has no ecdsa-sd-2023 proof to derive from");
         }
         var (reveal, proofValue) = EcdsaSd.EcdsaSd.DeriveProof(BodyJObject(), proof.ProofValue ?? "", selectivePointers ?? []);
-        var result = System.Text.Json.JsonSerializer.Deserialize<JsonMap>(reveal.ToString(Formatting.None), GoShape.Deep)!;
+        var result = DeepStack.For(reveal, () => System.Text.Json.JsonSerializer.Deserialize<JsonMap>(reveal.ToString(Formatting.None), GoShape.DeepJsonLd)!);
         proof.ProofValue = proofValue;
         result[ProofField] = proof.ToMap();
         return result;

@@ -223,10 +223,10 @@ public class JwtPresentation : TokenPresentation
 
         var payload = new Dictionary<string, object?> { ["vp"] = CredentialHelper.Model(document) };
         if (!string.IsNullOrEmpty(vpc.Holder)) payload["iss"] = payload["sub"] = vpc.Holder;
-        if (vpc.ValidUntil != default) payload["exp"] = CredentialHelper.Instant(vpc.ValidUntil).ToUnixTimeSeconds();
-        if (vpc.ValidFrom != default)
+        if (CredentialHelper.Bound(vpc.ValidUntilAt, vpc.ValidUntil) is { } until) payload["exp"] = until.ToUnixTimeSeconds();
+        if (CredentialHelper.Bound(vpc.ValidFromAt, vpc.ValidFrom) is { } from)
         {
-            payload["iat"] = payload["nbf"] = CredentialHelper.Instant(vpc.ValidFrom).ToUnixTimeSeconds();
+            payload["iat"] = payload["nbf"] = from.ToUnixTimeSeconds();
         }
         if (!string.IsNullOrEmpty(vpc.Id)) payload["jti"] = vpc.Id;
         if (options.Challenge.Length > 0) payload["nonce"] = options.Challenge;

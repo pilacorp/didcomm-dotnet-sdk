@@ -48,14 +48,14 @@ Differential audit: both SDKs were fed the same inputs. Not exercised that way: 
 | VC-013 | ✅ same | VcContentAndOptionTests.Contents_OneIsAValue_SeveralAreAnArray |
 | VC-014 | ✅ same | VcContentAndOptionTests.Contents_OneIsAValue_SeveralAreAnArray |
 | VC-015 | ✅ same | VcContentAndOptionTests.Contents_StatusAndTermsNeedAType |
-| VC-016 | ✅ same | VcContentAndOptionTests.Contents_TimesAreRfc3339WithoutFraction (a Local DateTime keeps its offset; Utc/Unspecified write Z) Audit: DateTime carries no offset, so only UTC or machine-local offsets can be written; Go writes any offset. |
+| VC-016 | ✅ same | VcContentAndOptionTests.Contents_TimesAreRfc3339WithoutFraction (a Local DateTime keeps its offset; Utc/Unspecified write Z) Audit: a DateTime carries no offset (UTC or machine-local only); ValidFromAt and ValidUntilAt (DateTimeOffset) write the offset they hold as Go does, within +-14:00 in whole minutes (Contents_TimesKeepTheirOwnOffset_AsGo, compared with Go main); Go's FixedZone also takes offsets beyond that. |
 | VC-018 | ✅ same | VcContentAndOptionTests.TermsOfUseType_CanonicalizesAsDeclared |
 | VC-019 | ✅ same | VcContentAndOptionTests.TermsOfUseType_CanonicalizesAsDeclared |
 | VC-020 | ✅ same | GoVcInteropTests.Vc020_ContentsAndSigningInputMatch |
 | VC-021 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
 | VC-022 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
 | VC-023 | ✅ same | VcContentAndOptionTests.ParseCredential_RejectsWhatIsNoCredential |
-| VC-024 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat Lone surrogate escapes read as U+FFFD and nesting up to 256 levels, as Go (GoJsonLimitsTests); Go nests to 10000, past 256 .NET refuses (stack safety). |
+| VC-024 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat Lone surrogate escapes read as U+FFFD and nesting up to 10000 levels, as Go (GoJsonLimitsTests, GoDeepJsonLdTests: a Go-signed credential and presentation of 10000 levels verify, 10001 is refused with Go's message). |
 | VC-025 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |
 | VC-026 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |
 | VC-027 | ✅ same | VcContentAndOptionTests.ParseCredential_DetectsTheFormat |

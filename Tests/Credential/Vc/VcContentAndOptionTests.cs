@@ -121,6 +121,54 @@ public class VcContentAndOptionTests
         Assert.False(d.TryGetProperty("validUntil", out _));
     }
 
+    // Go main writes a time.Time in any zone with its own offset (time.RFC3339: Z for offset 0, else +hh:mm, the
+    // fraction dropped): the strings below are what its NewJSONCredential and NewJSONPresentation gave. ValidFromAt and
+    // ValidUntilAt carry the offset a DateTime cannot. .NET holds offsets of whole minutes within +-14:00; Go's
+    // FixedZone takes any, "+24:00" included, which a DateTimeOffset cannot hold.
+    [Theory]
+    [InlineData(0, "2026-01-02T03:04:05Z", "2030-12-31T23:59:59Z")]
+    [InlineData(60, "2026-01-02T03:04:05+01:00", "2030-12-31T23:59:59-01:00")]
+    [InlineData(-60, "2026-01-02T03:04:05-01:00", "2030-12-31T23:59:59+01:00")]
+    [InlineData(420, "2026-01-02T03:04:05+07:00", "2030-12-31T23:59:59-07:00")]
+    [InlineData(-720, "2026-01-02T03:04:05-12:00", "2030-12-31T23:59:59+12:00")]
+    [InlineData(840, "2026-01-02T03:04:05+14:00", "2030-12-31T23:59:59-14:00")]
+    [InlineData(330, "2026-01-02T03:04:05+05:30", "2030-12-31T23:59:59-05:30")]
+    [InlineData(345, "2026-01-02T03:04:05+05:45", "2030-12-31T23:59:59-05:45")]
+    [InlineData(-570, "2026-01-02T03:04:05-09:30", "2030-12-31T23:59:59+09:30")]
+    public void Contents_TimesKeepTheirOwnOffset_AsGo(int offsetMinutes, string validFrom, string validUntil)
+    {
+        var from = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.FromMinutes(offsetMinutes)).AddTicks(6);
+        var until = new DateTimeOffset(2030, 12, 31, 23, 59, 59, TimeSpan.FromMinutes(-offsetMinutes));
+
+        var contents = Contents();
+        contents.ValidFromAt = from;
+        contents.ValidUntilAt = until;
+        var d = Doc(contents);
+        Assert.Equal(validFrom, d.GetProperty("validFrom").GetString());
+        Assert.Equal(validUntil, d.GetProperty("validUntil").GetString());
+
+        // The DateTimeOffset wins over the DateTime.
+        contents.ValidFrom = new DateTime(1999, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(validFrom, Doc(contents).GetProperty("validFrom").GetString());
+
+        var presentation = new Pila.CredentialSdk.DidComm.Credential.Vp.PresentationContents
+        {
+            Context = [V2], Types = ["VerifiablePresentation"], Holder = "did:ex:h", ValidFromAt = from, ValidUntilAt = until,
+        };
+        var vp = JsonDocument.Parse(Pila.CredentialSdk.DidComm.Credential.Vp.JsonPresentation.NewJsonPresentation(presentation).GetContents()).RootElement;
+        Assert.Equal(validFrom, vp.GetProperty("validFrom").GetString());
+        Assert.Equal(validUntil, vp.GetProperty("validUntil").GetString());
+    }
+
+    // Go: the zero time omits the member in whatever zone it is shown in.
+    [Fact]
+    public void Contents_ZeroTimeInAnyZone_IsOmitted_AsGo()
+    {
+        var contents = Contents();
+        contents.ValidFromAt = new DateTimeOffset(1, 1, 1, 1, 0, 0, TimeSpan.FromHours(1));
+        Assert.False(Doc(contents).TryGetProperty("validFrom", out _));
+    }
+
     // VC-018, 019: an undeclared term of use type is signed as a relative IRI, not rejected.
     [Theory]
     [InlineData(true, "<http://example.org/MyPolicy>")]

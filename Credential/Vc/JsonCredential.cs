@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Pila.CredentialSdk.DidComm.Credential.Common.Dto;
 using Pila.CredentialSdk.DidComm.Credential.Common.Signers;
+using Pila.CredentialSdk.DidComm.Credential.Common.Util;
 using Pila.CredentialSdk.DidComm.Credential.Common.VerificationMethod;
 using JsonMapType = Pila.CredentialSdk.DidComm.Credential.Common.JsonMap.JsonMap;
 
@@ -30,7 +31,7 @@ public class JsonCredential : ICredential
     /// </summary>
     public static JsonCredential ParseJsonCredential(byte[] rawJson, params CredentialOpt[] opts)
     {
-        if (rawJson == null || CredentialHelper.TryParseObject(rawJson) is not { } members)
+        if (rawJson == null || CredentialHelper.TryParseObject(rawJson, GoShape.JsonLdMaxDepth) is not { } members)
         {
             throw new ArgumentException("invalid JSON format");
         }

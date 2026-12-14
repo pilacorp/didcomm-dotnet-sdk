@@ -204,7 +204,7 @@ public static class JoseJson
     private static void Write(StringBuilder b, object? value, int depth)
     {
         // Stops a cycle before it overflows the stack, which would end the process.
-        if (depth > 1000 || !RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw Invalid("value nests too deep or holds a cycle");
+        if (depth > 100_000 || !RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw Invalid("value nests too deep or holds a cycle");
         switch (value)
         {
             case null:

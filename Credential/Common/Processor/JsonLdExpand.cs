@@ -181,7 +181,13 @@ internal static class JsonLdExpander
 
     private static void Append(JObject map, string key, JToken value)
     {
-        if (map[key] is not JArray list) map[key] = list = new JArray();
+        if (map[key] is not JArray list)
+        {
+            // A new array of one's own is taken whole: adding its items one by one clones each (a token with a parent
+            // is copied), which costs a document nested N levels N^2.
+            map[key] = list = value is JArray { Parent: null } whole ? whole : new JArray();
+            if (ReferenceEquals(list, value)) return;
+        }
         if (value is JArray values)
         {
             foreach (var x in values) list.Add(x);

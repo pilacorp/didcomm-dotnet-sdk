@@ -325,7 +325,7 @@ public sealed class ContextBudget
     /// </summary>
     public static T Guard<T>(string op, Func<T> f, JToken? input = null)
     {
-        try { return input != null && IsDeep(input) ? OnDeepStack(f) : f(); }
+        try { return input != null ? Util.DeepStack.For(input, f) : f(); }
         catch (JsonLdLimitException) { throw; }
         // ArgumentException included: callers check their own arguments before, so here it is hostile input.
         catch (Exception e) when (e is not OperationCanceledException)
@@ -334,34 +334,5 @@ public sealed class ContextBudget
                 if (x is JsonLdLimitException limit) throw limit;
             throw new InvalidOperationException($"{op}: {e.Message}", e);
         }
-    }
-
-    // The walks over a document take some 10 KB of stack for each object level.
-    private static bool IsDeep(JToken input)
-    {
-        var pending = new Stack<(JToken, int)>();
-        pending.Push((input, 0));
-        while (pending.TryPop(out var next))
-        {
-            var (token, depth) = next;
-            if (depth > 48) return true; // 24 objects, counting each property as a level
-            foreach (var child in token.Children()) pending.Push((child, depth + 1));
-        }
-        return false;
-    }
-
-    private static T OnDeepStack<T>(Func<T> f)
-    {
-        T result = default!;
-        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
-        var thread = new Thread(() =>
-        {
-            try { result = f(); }
-            catch (Exception e) { failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e); }
-        }, maxStackSize: 16 << 20);
-        thread.Start();
-        thread.Join();
-        failure?.Throw();
-        return result;
     }
 }

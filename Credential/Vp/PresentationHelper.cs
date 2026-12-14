@@ -36,8 +36,8 @@ internal static class PresentationHelper
         if (!string.IsNullOrEmpty(vpc.Id)) json["id"] = vpc.Id;
         if (vpc.Types.Count > 0) json["type"] = Util.SerializeTypes(vpc.Types);
         if (!string.IsNullOrEmpty(vpc.Holder)) json["holder"] = vpc.Holder;
-        if (vpc.ValidFrom != default) json["validFrom"] = CredentialHelper.FormatTime(vpc.ValidFrom);
-        if (vpc.ValidUntil != default) json["validUntil"] = CredentialHelper.FormatTime(vpc.ValidUntil);
+        if (CredentialHelper.Bound(vpc.ValidFromAt, vpc.ValidFrom) is { } validFrom) json["validFrom"] = CredentialHelper.FormatTime(validFrom);
+        if (CredentialHelper.Bound(vpc.ValidUntilAt, vpc.ValidUntil) is { } validUntil) json["validUntil"] = CredentialHelper.FormatTime(validUntil);
         if (vpc.VerifiableCredentials.Count > 0)
         {
             json["verifiableCredential"] = vpc.VerifiableCredentials.Select((credential, i) =>

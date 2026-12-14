@@ -73,7 +73,8 @@ internal static class CredentialHelper
     /// Any value as Dictionary / List / string / long / double / bool / null. Integers stay exact, as the ones a
     /// Go caller puts in the contents do (parsed documents hold float64 there and here).
     /// </summary>
-    public static object? Model(object? value) => FromElement(JsonSerializer.SerializeToElement(value, GoShape.Deep));
+    public static object? Model(object? value) =>
+        DeepStack.For(value, () => FromElement(JsonSerializer.SerializeToElement(value, GoShape.DeepJsonLd)));
 
     private static object? FromElement(JsonElement e) => e.ValueKind switch
     {
@@ -97,12 +98,14 @@ internal static class CredentialHelper
     }
 
     /// <summary>The members of a JSON object, or null when the bytes are not one.</summary>
-    public static Dictionary<string, object?>? TryParseObject(byte[] json)
+    public static Dictionary<string, object?>? TryParseObject(byte[] json, int maxDepth = GoShape.MaxDepth)
     {
         try
         {
-            using var doc = GoShape.ParseDocument(json);
-            return doc.RootElement.ValueKind == JsonValueKind.Object ? SdJwtLib.NormalizeObject(doc.RootElement) : null;
+            using var doc = GoShape.ParseDocument(json, maxDepth);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                ? DeepStack.Run(maxDepth > GoShape.MaxDepth ? DeepStack.JsonLevels(json) : 0, () => SdJwtLib.NormalizeObject(doc.RootElement))
+                : null;
         }
         catch (JsonException)
         {
@@ -111,8 +114,9 @@ internal static class CredentialHelper
     }
 
     /// <summary>Go encoding/json bytes: compact, keys sorted, &lt; &gt; &amp; escaped. The value is a <see cref="Model"/>.</summary>
-    public static byte[] GoJson(object? value) => Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(JoseJson.Encode(value))
-        .Replace("<", "\\u003c").Replace(">", "\\u003e").Replace("&", "\\u0026"));
+    public static byte[] GoJson(object? value) => DeepStack.For(value, () =>
+        Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(JoseJson.Encode(value))
+            .Replace("<", "\\u003c").Replace(">", "\\u003e").Replace("&", "\\u0026")));
 
     /// <summary>A dot path walked through objects only; any miss or array on the way gives null.</summary>
     public static object? ExtractField(IReadOnlyDictionary<string, object> document, string path)
@@ -174,8 +178,8 @@ internal static class CredentialHelper
                 return term;
             }).ToList();
         }
-        if (vcc.ValidFrom != default) vcJson["validFrom"] = FormatTime(vcc.ValidFrom);
-        if (vcc.ValidUntil != default) vcJson["validUntil"] = FormatTime(vcc.ValidUntil);
+        if (Bound(vcc.ValidFromAt, vcc.ValidFrom) is { } validFrom) vcJson["validFrom"] = FormatTime(validFrom);
+        if (Bound(vcc.ValidUntilAt, vcc.ValidUntil) is { } validUntil) vcJson["validUntil"] = FormatTime(validUntil);
 
         var data = ToData((Dictionary<string, object?>)Model(vcJson)!);
         // As Go at build time: a subject that was given counts even when it serializes to {} (parsing refuses it).
@@ -187,12 +191,19 @@ internal static class CredentialHelper
     public static DateTimeOffset Instant(DateTime t) =>
         t.Kind == DateTimeKind.Local ? new DateTimeOffset(t) : new DateTimeOffset(t.Ticks, TimeSpan.Zero);
 
+    /// <summary>
+    /// The bound a contents carries: <paramref name="at"/> with its own offset when set, else <paramref name="time"/>;
+    /// null where Go's IsZero holds (the default DateTime, or 0001-01-01T00:00:00Z).
+    /// </summary>
+    public static DateTimeOffset? Bound(DateTimeOffset? at, DateTime time) =>
+        at is { } offset ? offset.UtcTicks == 0 ? null : offset : time != default ? Instant(time) : null;
+
     /// <summary>RFC 3339 without a fraction (Go time.RFC3339).</summary>
-    public static string FormatTime(DateTime t)
-    {
-        var instant = Instant(t);
-        return Rfc3339.Format(instant.AddTicks(-(instant.Ticks % TimeSpan.TicksPerSecond)));
-    }
+    public static string FormatTime(DateTime t) => FormatTime(Instant(t));
+
+    /// <summary>RFC 3339 without a fraction, in the offset the time carries (Go time.RFC3339).</summary>
+    public static string FormatTime(DateTimeOffset instant) =>
+        Rfc3339.Format(instant.AddTicks(-(instant.Ticks % TimeSpan.TicksPerSecond)));
 
     public static List<object> SerializeContexts(List<object> contexts)
     {
@@ -320,14 +331,15 @@ internal static class CredentialHelper
         if (input == null)
             throw new ArgumentNullException(nameof(input));
 
-        var result = new Dictionary<string, object?>(input.Count);
-
-        foreach (var kvp in input)
+        return DeepStack.For(input, () =>
         {
-            result[kvp.Key] = ConvertToJsonLdCompatible(kvp.Value, legacyStringScalars);
-        }
-
-        return result;
+            var result = new Dictionary<string, object?>(input.Count);
+            foreach (var kvp in input)
+            {
+                result[kvp.Key] = ConvertCore(kvp.Value, legacyStringScalars);
+            }
+            return result;
+        });
     }
 
     /// <summary>
@@ -337,7 +349,10 @@ internal static class CredentialHelper
     /// Any JsonElement is expanded to CLR types before recursion.
     /// If an exception occurs, the original value is returned unchanged.
     /// </summary>
-    public static object? ConvertToJsonLdCompatible(object? value, bool legacyStringScalars = false)
+    public static object? ConvertToJsonLdCompatible(object? value, bool legacyStringScalars = false) =>
+        DeepStack.For(value, () => ConvertCore(value, legacyStringScalars));
+
+    private static object? ConvertCore(object? value, bool legacyStringScalars)
     {
         if (value is JsonElement je)
         {
@@ -354,7 +369,7 @@ internal static class CredentialHelper
                 {
                     var result = new Dictionary<string, object?>(dict.Count);
                     foreach (var kv in dict)
-                        result[kv.Key] = ConvertToJsonLdCompatible(kv.Value, legacyStringScalars);
+                        result[kv.Key] = ConvertCore(kv.Value, legacyStringScalars);
                     return result;
                 }
 
@@ -363,7 +378,7 @@ internal static class CredentialHelper
                 {
                     var result = new List<object?>(list.Count);
                     foreach (var item in list)
-                        result.Add(ConvertToJsonLdCompatible(item, legacyStringScalars));
+                        result.Add(ConvertCore(item, legacyStringScalars));
                     return result;
                 }
 
@@ -404,9 +419,9 @@ internal static class CredentialHelper
                 // Non-JSON CLR values (List<string>, string[], JToken, DateTime, ...) canonicalize as their JSON.
                 if (value is JToken checkedToken) SdJsonLd.RequireJsonStrings(checkedToken, nameof(value));
                 var element = value is JToken token
-                    ? JsonSerializer.Deserialize<JsonElement>(token.ToString(Newtonsoft.Json.Formatting.None), GoShape.Deep)
-                    : JsonSerializer.SerializeToElement(value, GoShape.Deep);
-                return ConvertToJsonLdCompatible(element, legacyStringScalars);
+                    ? JsonSerializer.Deserialize<JsonElement>(token.ToString(Newtonsoft.Json.Formatting.None), GoShape.DeepJsonLd)
+                    : JsonSerializer.SerializeToElement(value, GoShape.DeepJsonLd);
+                return ConvertCore(element, legacyStringScalars);
         }
     }
 

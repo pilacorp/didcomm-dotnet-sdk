@@ -168,10 +168,10 @@ public class JwtCredential : TokenCredential
         var payload = new Dictionary<string, object?> { ["vc"] = CredentialHelper.Model(document) };
         if (!string.IsNullOrEmpty(vcc.Issuer)) payload["iss"] = vcc.Issuer;
         if (vcc.Subject.Count > 0 && !string.IsNullOrEmpty(vcc.Subject[0].Id)) payload["sub"] = vcc.Subject[0].Id;
-        if (vcc.ValidUntil != default) payload["exp"] = CredentialHelper.Instant(vcc.ValidUntil).ToUnixTimeSeconds();
-        if (vcc.ValidFrom != default)
+        if (CredentialHelper.Bound(vcc.ValidUntilAt, vcc.ValidUntil) is { } until) payload["exp"] = until.ToUnixTimeSeconds();
+        if (CredentialHelper.Bound(vcc.ValidFromAt, vcc.ValidFrom) is { } from)
         {
-            payload["iat"] = payload["nbf"] = CredentialHelper.Instant(vcc.ValidFrom).ToUnixTimeSeconds();
+            payload["iat"] = payload["nbf"] = from.ToUnixTimeSeconds();
         }
         if (!string.IsNullOrEmpty(vcc.Id)) payload["jti"] = vcc.Id;
 
