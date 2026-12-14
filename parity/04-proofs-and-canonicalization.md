@@ -299,7 +299,7 @@ dotNetRDF is gone and credentials/v2 is Go's file again. What still differs, all
   (JsonLiteralGoTests, 90 values compared with Go main).
 - Every @base resolves as in Go: Iri.cs and GoUrl.cs port json-gold's Resolve and RemoveBase over Go 1.26's net/url
   (Parse, ResolveReference, String), so a `urn:`, a non-ASCII or a malformed base gives Go's IRIs, and compaction makes
-  IRIs relative to @base (GoBaseTests: 1300 IRI inputs and 260 documents compared with Go main, 250000 more
+  IRIs relative to @base (GoBaseTests: 1300 IRI inputs and 260 documents compared with Go main, 240000 more
   in the fuzzing). Where Go panics on a nil URL there is an error. A host with several colons is read as a Go module
   below 1.26 does (GODEBUG urlstrictcolons=0), as the Go SDK's own go.mod does.
 - A number of 2^63 gives xsd:double, as Go on amd64 (Go on arm64 gives xsd:integer). -0.0 typed xsd:double
