@@ -131,8 +131,8 @@ internal sealed partial class JsonLdContext
             if (definition is { Prefix: true } && iri.StartsWith(term + ":", StringComparison.Ordinal))
                 throw new InvalidOperationException($"IRI confused with prefix: absolute IRI {iri} confused with prefix {term}");
         }
-        // ponytail: json-gold makes the IRI relative to @base here; an absolute IRI is the same statement.
-        return iri;
+        // Relative to @base unless the caller compacts a vocabulary IRI (a keyword's relativeToVocab included).
+        return relativeToVocab ? iri : Iri.RemoveBase(_base, iri);
     }
 
     private static bool ShortestLeast(string a, string b)

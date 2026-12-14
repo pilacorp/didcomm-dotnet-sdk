@@ -91,55 +91,9 @@ public static class NQuads
 /// <summary>json-gold's IRI tests: what it treats as absolute, and which quads it throws away.</summary>
 internal static class IriRules
 {
-    private static readonly Regex Scheme = new(@"\A([A-Za-z][A-Za-z0-9+.\-]*):", RegexOptions.CultureInvariant);
-    private static readonly Regex BadEscape = new("%(?![0-9A-Fa-f]{2})", RegexOptions.CultureInvariant);
-
-    /// <summary>Go url.Parse succeeds and the result has a scheme, or a blank node label.</summary>
-    internal static bool IsAbsolute(string value)
-    {
-        if (value.StartsWith("_:", StringComparison.Ordinal)) return true;
-        // url.Parse refuses control characters before the fragment only.
-        var fragment = value.IndexOf('#');
-        if (value.Take(fragment < 0 ? value.Length : fragment).Any(c => c < 0x20 || c == 0x7f)) return false;
-        var scheme = Scheme.Match(value);
-        if (!scheme.Success) return false;
-        var rest = value[scheme.Length..];
-        var hash = rest.IndexOf('#');
-        if (hash >= 0)
-        {
-            if (BadEscape.IsMatch(rest[hash..])) return false;
-            rest = rest[..hash];
-        }
-        var query = rest.IndexOf('?');
-        if (query >= 0) rest = rest[..query];
-        if (!rest.StartsWith('/')) return true; // opaque: Go validates nothing further
-        if (BadEscape.IsMatch(rest)) return false;
-        if (!rest.StartsWith("//", StringComparison.Ordinal)) return true;
-
-        var authority = rest[2..];
-        var slash = authority.IndexOf('/');
-        if (slash >= 0) authority = authority[..slash];
-        var host = authority[(authority.LastIndexOf('@') + 1)..];
-        var port = "";
-        if (host.StartsWith('['))
-        {
-            var end = host.LastIndexOf(']');
-            if (end < 0) return false;
-            var literal = host[1..end];
-            var zone = literal.IndexOf("%25", StringComparison.Ordinal);
-            if (zone >= 0) literal = literal[..zone];
-            if (!IPAddress.TryParse(literal, out var ip) || ip.AddressFamily != AddressFamily.InterNetworkV6) return false;
-            port = host[(end + 1)..];
-        }
-        else
-        {
-            var colon = host.LastIndexOf(':');
-            if (colon >= 0) port = host[colon..];
-            host = colon >= 0 ? host[..colon] : host;
-            if (host.IndexOfAny([' ', '\\', '^', '`', '{', '|', '}']) >= 0) return false;
-        }
-        return port.Length == 0 || port[0] == ':' && port[1..].All(char.IsAsciiDigit);
-    }
+    /// <summary>json-gold IsAbsoluteIri: a blank node label, or what Go url.Parse reads with a scheme.</summary>
+    internal static bool IsAbsolute(string value) =>
+        value.StartsWith("_:", StringComparison.Ordinal) || GoUrl.Parse(GoUrl.ToBytes(value)) is { IsAbs: true };
 
     /// <summary>Go IsRelativeIri: what RDF conversion leaves out. A keyword is not.</summary>
     internal static bool IsRelative(string value) => !JsonLdContext.IsKeyword(value) && !IsAbsolute(value);
